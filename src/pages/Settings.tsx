@@ -299,6 +299,11 @@ function GooglePhotosPanel() {
   }
 
   async function startPicker(accountId: string) {
+    const account = accounts.find((item) => item.id === accountId);
+    if (account?.needsPickerScope) {
+      setError('الحساب ده محتاج إذن الصور. اضغط «إعادة الربط لإذن الصور» ووافق على الإذن، وبعدها «اختيار صور».');
+      return;
+    }
     setBusy(`picker:${accountId}`);
     setError('');
     try {
@@ -308,7 +313,12 @@ function GooglePhotosPanel() {
       setNote('اختر الصور والفيديو في صفحة Google. سيتحوّل الزر إلى جاهز بمجرد أن تؤكد اختيارك هناك.');
       void pollPicked(accountId, created.id);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'تعذر بدء الاختيار');
+      if (err instanceof ApiError && err.code === 'google_scope_missing') {
+        setError('الحساب ده محتاج إذن الصور. اضغط «إعادة الربط لإذن الصور» ووافق على الإذن.');
+        await load();
+      } else {
+        setError(err instanceof ApiError ? err.message : 'تعذر بدء الاختيار');
+      }
     } finally {
       setBusy('');
     }
@@ -523,7 +533,13 @@ function GooglePhotosPanel() {
               ))}
             </tbody>
           </table>
-          {report.groups.length === 0 && <p className="muted">لم يُعثر على تكرار بين الملفات المفهرسة.</p>}
+          {report.groups.length === 0 && (
+            <p className="muted">
+              {report.accounts.filter((account) => account.items > 0).length <= 1
+                ? 'مفيش تكرار ظاهر، لكن المقارنة لسه على حساب واحد بس. اربط باقي الحسابات واعمل «فحص» لكل واحد، وبعدها «تحديث الفحص» — التكرار بيظهر لما يبقى فيه أكتر من حساب مفهرس.'
+                : 'لم يُعثر على تكرار بين الملفات المفهرسة في كل الحسابات.'}
+            </p>
+          )}
           {report.groups.slice(0, 40).map((group) => (
             <div className="attachment" key={group.id}>
               <div className="attachment-head">

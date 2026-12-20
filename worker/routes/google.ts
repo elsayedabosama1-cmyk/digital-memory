@@ -100,10 +100,35 @@ export async function googleAccountToken(ctx: Ctx): Promise<string> {
   return accountAccessToken(ctx.env, ctx.params.id, session.userId);
 }
 
+/**
+ * A Google grant can be narrower than what the account row last saw (a user can untick a
+ * permission, or an old token can be revoked). When Google says the Photos scope is gone,
+ * record that on the account so the app shows «إعادة الربط لإذن الصور» instead of a dead end.
+ */
+async function forgetPickerScope(env: Ctx['env'], userId: string, accountId: string): Promise<void> {
+  const row = await env.DB.prepare('SELECT scopes FROM google_accounts WHERE id = ? AND user_id = ?')
+    .bind(accountId, userId)
+    .first<{ scopes: string }>();
+  if (!row) return;
+  const scopes = (row.scopes || '')
+    .split(/\s+/)
+    .filter((scope) => scope && !scope.includes('photospicker'))
+    .join(' ');
+  await env.DB.prepare('UPDATE google_accounts SET scopes = ? WHERE id = ? AND user_id = ?').bind(scopes, accountId, userId).run();
+}
+
 export async function googlePicker(ctx: Ctx): Promise<Response> {
   const session = requireSession(ctx.session);
   const token = await accountAccessToken(ctx.env, ctx.params.id, session.userId);
-  const created = await createPickerSession(ctx.env, token);
+  let created: { id: string; pickerUri: string };
+  try {
+    created = await createPickerSession(ctx.env, token);
+  } catch (error) {
+    if (error instanceof HttpError && error.code === 'google_scope_missing') {
+      await forgetPickerScope(ctx.env, session.userId, ctx.params.id);
+    }
+    throw error;
+  }
   await audit(ctx.env, session.userId, 'google.picker_started', 'google_account', ctx.params.id, { sessionId: created.id });
   return json(created);
 }

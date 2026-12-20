@@ -11,7 +11,7 @@ KEYSTORE="${KEYSTORE:-$HOME/.keys/digital-memory.jks}"
 PASS_FILE="${KS_PASS_FILE:-$HOME/.keys/digital-memory.pass}"
 OUT="$ROOT/dist/android"
 BUILD="$ROOT/android/build"
-NAME="digital-memory-1.1.1.apk"
+NAME="digital-memory-1.1.2.apk"
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD/gen" "$BUILD/classes" "$BUILD/dex" "$OUT"
@@ -23,7 +23,7 @@ echo "2/6 link resources and manifest"
 "$BT/aapt2" link -o "$BUILD/app-unsigned.apk" -I "$PLATFORM" \
   --manifest "$ROOT/android/AndroidManifest.xml" -R "$BUILD/res.zip" \
   --java "$BUILD/gen" --min-sdk-version 24 --target-sdk-version 34 \
-  --version-code 3 --version-name 1.1.1 --auto-add-overlay
+  --version-code 4 --version-name 1.1.2 --auto-add-overlay
 
 echo "3/6 compile java"
 find "$ROOT/android/src" -name '*.java' > "$BUILD/sources.txt"

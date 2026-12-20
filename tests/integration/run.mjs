@@ -702,6 +702,18 @@ async function runTests() {
   });
 
 
+  await test('an account without the photos permission refuses the picker and asks for a reconnect', async () => {
+    const original = d1(`SELECT scopes FROM google_accounts WHERE id = '${bobAccountId}';`)[0].results[0].scopes;
+    d1(`UPDATE google_accounts SET scopes = 'openid email profile' WHERE id = '${bobAccountId}';`);
+    const res = await owner.post(`/api/google/accounts/${bobAccountId}/picker`);
+    assertEqual(res.status, 409, `picker not refused (${res.status})`);
+    assertEqual(res.body.error.code, 'google_scope_missing', 'wrong error code');
+    const accounts = await owner.get('/api/google/accounts');
+    const bob = accounts.body.accounts.find((account) => account.id === bobAccountId);
+    assertEqual(bob.needsPickerScope, true, 'account does not ask for a reconnect');
+    d1(`UPDATE google_accounts SET scopes = '${original}' WHERE id = '${bobAccountId}';`);
+  });
+
   await test('wipe removes all memories and files', async () => {
     const response = await owner.post('/api/account/wipe', { confirm: 'حذف كل البيانات' });
     assertEqual(response.status, 200, 'wipe status');
