@@ -193,6 +193,7 @@ export function MemoryEditor({
     const memoryId = created.id;
 
     let failures = 0;
+    const failureNotes: string[] = [];
     const total = staged.length;
     let done = 0;
     for (const item of staged) {
@@ -207,6 +208,7 @@ export function MemoryEditor({
       } catch (err) {
         failures += 1;
         const message = err instanceof ApiError ? err.message : 'تعذر رفع الملف';
+        failureNotes.push(`${item.file.name}: ${message}`);
         setStaged((current) => current.map((entry) => (entry.key === item.key ? { ...entry, state: 'error', error: message } : entry)));
       }
     }
@@ -214,7 +216,8 @@ export function MemoryEditor({
     setBusy(false);
 
     if (failures > 0) {
-      setError('حُفظت الذكرى لكن بعض المرفقات لم تُرفع. أعد المحاولة أو أزل الملف الفاشل.');
+      const summary = failureNotes.length ? failureNotes.join(' · ') : 'سبب غير معروف';
+      setError(`حُفظت الذكرى لكن ${failures} من المرفقات لم تُرفع. ${summary}. أعد المحاولة أو أزل الملف الفاشل.`);
       const detail = await api.get<MemoryDetailResponse>(`/api/memories/${memoryId}`).catch(() => null);
       if (detail) setExisting(detail.memory.attachments);
       setStaged((current) => current.filter((item) => item.state === 'error'));

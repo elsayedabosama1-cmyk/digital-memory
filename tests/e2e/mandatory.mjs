@@ -200,7 +200,7 @@ await run('7. edit a memory and add an attachment', async () => {
   await goMemories(page);
   await page.getByText('اختبار 1 نص').first().click();
   await page.getByRole('button', { name: 'تعديل' }).click();
-  await page.locator('input[type=file]').setInputFiles(`${FX}/photo2.jpg`);
+  await page.locator('.attach-box input[type=file]').setInputFiles(`${FX}/photo2.jpg`);
   await page.locator('.attach-list li').first().waitFor({ timeout: 10000 });
   await saveAndWait(page, 'اختبار 1 نص');
   const memoryId = page.url().split('/memories/')[1];
@@ -276,6 +276,7 @@ await run('11. delete a single attachment', async () => {
   const { page, context } = await open();
   await goMemories(page);
   await page.getByText('اختبار 5 مستندات').first().click();
+  await page.locator('.attachment').first().waitFor({ timeout: 15000 });
   const before = await page.locator('.attachment').count();
   page.on('dialog', (dialog) => dialog.accept());
   await page.locator('.attachment button[aria-label="حذف المرفق"]').first().click();
@@ -339,6 +340,7 @@ await run('14. save and reload persistence', async () => {
   await goMemories(page);
   await page.getByText('اختبار 6 متعدد').first().waitFor({ timeout: 15000 });
   await page.getByText('اختبار 6 متعدد').first().click();
+  await page.locator('.attachment').first().waitFor({ timeout: 15000 });
   const attachments = await page.locator('.attachment').count();
   assert(attachments >= 3, `attachments lost after reload: ${attachments}`);
   await context.close();
@@ -349,13 +351,13 @@ await run('15. oversized and unsupported files are refused', async () => {
   const { page, context } = await open();
   await page.getByRole('button', { name: 'ذكرى جديدة' }).first().click();
   await page.getByLabel('العنوان').fill('اختبار 15 رفض');
-  await page.locator('input[type=file]').setInputFiles(`${FX}/huge.bin`);
+  await page.locator('.attach-box input[type=file]').setInputFiles(`${FX}/huge.bin`);
   await page.locator('.attach-list li').first().waitFor({ timeout: 10000 });
   await page.getByRole('button', { name: /حفظ الذكرى/ }).click();
   const error = await page.locator('.form-error').first().innerText({ timeout: 30000 });
   assert(error.includes('25') || error.includes('كبير'), `oversize not explained: ${error}`);
   await page.locator('.attach-list button[aria-label="إزالة الملف"]').first().click();
-  await page.locator('input[type=file]').setInputFiles(`${FX}/archive.zip`);
+  await page.locator('.attach-box input[type=file]').setInputFiles(`${FX}/archive.zip`);
   await page.locator('.attach-list li').first().waitFor({ timeout: 10000 });
   await page.getByRole('button', { name: /حفظ الذكرى/ }).click();
   const zipError = await page.locator('.form-error').first().innerText({ timeout: 30000 });
