@@ -24,7 +24,7 @@ function assert(condition, message) {
 }
 
 async function drain(client, rounds = 10) {
-  let pending = 0;
+  let pending;
   for (let index = 0; index < rounds; index++) {
     const response = await client.post('/api/jobs/drain');
     pending = response.body.pending;
