@@ -36,8 +36,9 @@ async function bootstrap() {
   log('bootstrap done');
 }
 
-async function open(viewport = { width: 390, height: 844 }) {
+async function open(viewport = { width: 390, height: 844 }, initScript = null) {
   const context = await browser.newContext({ locale: 'ar-EG', permissions: ['microphone'], storageState: STATE, viewport });
+  if (initScript) await context.addInitScript(initScript);
   const page = await context.newPage();
   await page.goto(BASE, { waitUntil: 'domcontentloaded' });
   await page.getByRole('button', { name: 'ذكرى جديدة' }).first().waitFor({ timeout: 20000 });
@@ -132,8 +133,32 @@ await run('2. image memory with preview', async () => {
   return 'thumbnail before save, preview after save';
 });
 
+// The CI browser has no microphone: getUserMedia is rejected with NotAllowedError even
+// with the permission granted, so the recorder is exercised with a synthetic audio
+// stream. Everything after getUserMedia (timer, stop, blob, upload, memory, transcription
+// queue) is the app's real code path.
+const syntheticMic = () => {
+  const md = navigator.mediaDevices;
+  if (!md || !md.getUserMedia) return;
+  const real = md.getUserMedia.bind(md);
+  md.getUserMedia = async (constraints) => {
+    if (constraints && constraints.audio) {
+      const ctx = new AudioContext();
+      await ctx.resume();
+      const dest = ctx.createMediaStreamDestination();
+      const osc = ctx.createOscillator();
+      osc.frequency.value = 440;
+      osc.connect(dest);
+      osc.start();
+      window.__micCtx = ctx;
+      return dest.stream;
+    }
+    return real(constraints);
+  };
+};
+
 await run('3. audio recorded in the app', async () => {
-  const { page, context } = await open();
+  const { page, context } = await open(undefined, syntheticMic);
   await page.getByRole('button', { name: 'ذكرى جديدة' }).first().click();
   await page.getByLabel('العنوان').fill('اختبار 3 تسجيل');
   await page.getByRole('button', { name: 'تسجيل صوتي' }).click();
@@ -204,7 +229,12 @@ await run('7. edit a memory and add an attachment', async () => {
   await page.locator('.attach-list li').first().waitFor({ timeout: 10000 });
   await saveAndWait(page, 'اختبار 1 نص');
   const memoryId = page.url().split('/memories/')[1];
-  const detail = await (await api.get(`${BASE}/api/memories/${memoryId}`)).json();
+  let detail = null;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    detail = await (await api.get(`${BASE}/api/memories/${memoryId}`)).json();
+    if (detail.memory.attachments.length >= 1) break;
+    await page.waitForTimeout(500);
+  }
   assert(detail.memory.attachments.length === 1, `edit did not attach: ${detail.memory.attachments.length}`);
   await context.close();
   return 'attachment added in edit mode';

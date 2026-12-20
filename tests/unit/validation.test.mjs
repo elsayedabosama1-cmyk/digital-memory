@@ -38,6 +38,22 @@ test('sniffFile detects real signatures regardless of extension', () => {
   assert.equal(sniffFile(zip, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'a.docx').kind, 'document');
 });
 
+const ebml = [0x1a, 0x45, 0xdf, 0xa3];
+const webmAudioBytes = new Uint8Array([...ebml, 0, 0, 0, 0, ...new TextEncoder().encode('A_OPUS')]);
+const webmVideoBytes = new Uint8Array([...ebml, 0, 0, 0, 0, ...new TextEncoder().encode('V_VP8'), 0, ...new TextEncoder().encode('A_OPUS')]);
+const oggAudioBytes = new Uint8Array([...new TextEncoder().encode('OggS'), 0, 0, 0, ...new TextEncoder().encode('OpusHead')]);
+const oggVideoBytes = new Uint8Array([...new TextEncoder().encode('OggS'), 0, 0, 0, ...new TextEncoder().encode('theora')]);
+
+test('sniffFile reads the webm container to separate audio from video', () => {
+  const audio = sniffFile(webmAudioBytes, 'video/webm', 'recording.webm');
+  assert.equal(audio.kind, 'audio');
+  assert.equal(audio.mime, 'audio/webm');
+  const video = sniffFile(webmVideoBytes, 'video/webm', 'clip.webm');
+  assert.equal(video.kind, 'video');
+  assert.equal(sniffFile(oggAudioBytes, 'audio/ogg', 'a.ogg').kind, 'audio');
+  assert.equal(sniffFile(oggVideoBytes, 'video/ogg', 'v.ogg').kind, 'video');
+});
+
 test('sniffFile rejects unknown and zip bombs', () => {
   assert.throws(() => sniffFile(new Uint8Array([0x00, 0x01, 0x02, 0x03]), 'application/zip', 'a.zip'), /غير مدعوم/);
   assert.throws(() => sniffFile(zip, 'application/zip', 'a.zip'), /ZIP/);

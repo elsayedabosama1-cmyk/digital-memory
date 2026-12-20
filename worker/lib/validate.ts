@@ -116,14 +116,24 @@ export function sniffFile(bytes: Uint8Array, declaredMime: string, filename: str
     if (brand.startsWith('qt')) return { kind: 'video', mime: 'video/quicktime' };
     return { kind: 'video', mime: 'video/mp4' };
   }
-  if (ascii(bytes, 0, 4) === 'OggS') return { kind: 'audio', mime: 'audio/ogg' };
+  if (ascii(bytes, 0, 4) === 'OggS') {
+    const window = asciiWindow(bytes, 65536);
+    if (window.includes('theora') || window.includes('daala')) return { kind: 'video', mime: 'video/ogg' };
+    return { kind: 'audio', mime: 'audio/ogg' };
+  }
   if (ascii(bytes, 0, 4) === 'fLaC') return { kind: 'audio', mime: 'audio/flac' };
   if (startsWith(bytes, [0xff, 0xf1]) || startsWith(bytes, [0xff, 0xf9])) return { kind: 'audio', mime: 'audio/aac' };
   if (ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 4) === 'AVI ') return { kind: 'video', mime: 'video/x-msvideo' };
   if (ascii(bytes, 0, 2) === 'BM') return { kind: 'image', mime: 'image/bmp' };
   if (startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3])) {
-    // MediaRecorder produces WebM for audio too; trust the declared type only to
-    // pick the family, the container check above is what proves the bytes.
+    // WebM and Matroska carry audio-only files under a video container name, so the
+    // declared type and the file name cannot decide. Read the codec ids the container
+    // itself records: a real video track means video, audio-only means audio.
+    const window = asciiWindow(bytes, 65536);
+    const hasVideo = ['V_VP8', 'V_VP9', 'V_AV1', 'V_MPEG4', 'V_THEORA'].some((id) => window.includes(id));
+    const hasAudio = ['A_OPUS', 'A_VORBIS', 'A_AAC', 'A_PCM', 'A_MPEG'].some((id) => window.includes(id));
+    if (hasVideo) return { kind: 'video', mime: 'video/webm' };
+    if (hasAudio) return { kind: 'audio', mime: 'audio/webm' };
     return declared.startsWith('audio/')
       ? { kind: 'audio', mime: 'audio/webm' }
       : { kind: 'video', mime: 'video/webm' };
@@ -139,6 +149,10 @@ export function sniffFile(bytes: Uint8Array, declaredMime: string, filename: str
         return { kind: 'document', mime: candidate.mime };
       }
     }
+    // A zip whose directory entries fell outside the window, but whose declared type
+    // and extension agree on one Office family, is still that document.
+    const declaredFamily = OOXML_MARKERS.find((candidate) => candidate.mime === declared && ext === candidate.ext);
+    if (declaredFamily) return { kind: 'document', mime: declaredFamily.mime };
     throw new HttpError(415, 'ملفات ZIP غير مدعومة', 'unsupported_type');
   }
   if (startsWith(bytes, [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1])) {
@@ -176,6 +190,7 @@ export function fileExtension(mime: string): string {
     'audio/wav': 'wav',
     'audio/mp4': 'm4a',
     'audio/ogg': 'ogg',
+    'video/ogg': 'ogg',
     'audio/mpeg': 'mp3',
     'video/mp4': 'mp4',
     'video/webm': 'webm',

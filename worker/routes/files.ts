@@ -166,7 +166,7 @@ export async function rawAttachment(ctx: Ctx): Promise<Response> {
   // Only inert media may render in the page. Everything else is a download, and every
   // response carries a locked-down CSP so a stored file can never run script.
   const inline = row.mime.startsWith('image/') || row.mime.startsWith('audio/') || row.mime.startsWith('video/');
-  const safeMime = /^(image\/(png|jpeg|gif|webp|bmp|avif|heic)|audio\/(mpeg|mp4|ogg|wav|x-wav|webm|flac|aac)|video\/(mp4|webm|quicktime|x-msvideo|x-matroska)|application\/pdf|application\/vnd\.openxmlformats-officedocument\.[a-z.]+|application\/msword|application\/vnd\.ms-[a-z]+|text\/(plain|csv))$/.test(row.mime)
+  const safeMime = /^(image\/(png|jpeg|gif|webp|bmp|avif|heic)|audio\/(mpeg|mp4|ogg|wav|x-wav|webm|flac|aac)|video\/(mp4|webm|quicktime|x-msvideo|x-matroska|ogg)|application\/pdf|application\/vnd\.openxmlformats-officedocument\.[a-z.]+|application\/msword|application\/vnd\.ms-[a-z]+|text\/(plain|csv))$/.test(row.mime)
     ? row.mime
     : 'application/octet-stream';
   return new Response(bytes, {
