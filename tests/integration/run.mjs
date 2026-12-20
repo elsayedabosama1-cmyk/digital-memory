@@ -83,6 +83,7 @@ async function main() {
     '--var', `GOOGLE_API_BASE:${FAKE_GOOGLE_BASE}`,
     '--var', `GOOGLE_AUTH_BASE:${FAKE_GOOGLE_BASE}`,
     '--var', `GOOGLE_PHOTOS_BASE:${FAKE_GOOGLE_BASE}`,
+    '--var', `GOOGLE_USERINFO_URL:${FAKE_GOOGLE_BASE}/userinfo`,
     '--var', `GOOGLE_REDIRECT_URI:${BASE}/api/google/callback`,
   ], {
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -16,6 +16,7 @@ export interface Env {
   GOOGLE_AUTH_BASE?: string;
   GOOGLE_REDIRECT_URI?: string;
   GOOGLE_PHOTOS_BASE?: string;
+  GOOGLE_USERINFO_URL?: string;
 }
 
 export interface Session {

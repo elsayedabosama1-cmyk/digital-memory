@@ -30,6 +30,12 @@ function authBase(env: Env): string {
   return env.GOOGLE_AUTH_BASE || 'https://accounts.google.com';
 }
 
+// The token endpoint cannot serve the user's identity: that lives on the OpenID
+// Connect userinfo endpoint, a different host.
+function userInfoUrl(env: Env): string {
+  return env.GOOGLE_USERINFO_URL || 'https://openidconnect.googleapis.com/v1/userinfo';
+}
+
 async function pkce(): Promise<{ verifier: string; challenge: string }> {
   const verifier = randomToken(32);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
@@ -157,7 +163,7 @@ export interface GoogleIdentity {
 }
 
 export async function fetchIdentity(env: Env, accessToken: string): Promise<GoogleIdentity> {
-  const response = await fetch(`${apiBase(env)}/userinfo`, { headers: { authorization: `Bearer ${accessToken}` } });
+  const response = await fetch(userInfoUrl(env), { headers: { authorization: `Bearer ${accessToken}` } });
   if (!response.ok) throw new HttpError(502, 'تعذر قراءة حساب Google', 'google_userinfo_failed');
   const payload = (await response.json()) as { sub?: string; email?: string; name?: string };
   if (!payload.sub || !payload.email) throw new HttpError(502, 'حساب Google لم يرجع هوية صالحة', 'google_userinfo_failed');

@@ -265,7 +265,11 @@ function GooglePhotosPanel() {
     void load();
     const query = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
     const result = new URLSearchParams(query).get('google');
-    if (result) setNote(GOOGLE_RESULTS[result] ?? 'انتهت عملية الربط.');
+    if (result) {
+      const message = GOOGLE_RESULTS[result] ?? 'انتهت عملية الربط.';
+      if (result === 'connected') setNote(message);
+      else setError(message);
+    }
   }, []);
 
   async function connect() {

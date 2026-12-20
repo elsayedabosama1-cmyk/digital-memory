@@ -50,7 +50,8 @@ export async function logoutHandler(ctx: Ctx): Promise<Response> {
 export async function listDevicesHandler(ctx: Ctx): Promise<Response> {
   const session = requireSession(ctx.session);
   const devices = await ctx.env.DB.prepare(
-    `SELECT id, label, created_at, last_seen_at, revoked_at FROM devices WHERE user_id = ? ORDER BY created_at ASC`,
+    `SELECT id, label, created_at, last_seen_at, revoked_at FROM devices
+     WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at ASC`,
   )
     .bind(session.userId)
     .all<{ id: string; label: string; created_at: string; last_seen_at: string | null; revoked_at: string | null }>();
