@@ -230,6 +230,7 @@ interface GoogleAccount {
   lastError: string | null;
   createdAt: string;
   lastUsedAt: string | null;
+  needsPickerScope?: boolean;
 }
 
 const GOOGLE_RESULTS: Record<string, string> = {
@@ -348,6 +349,19 @@ function GooglePhotosPanel() {
     }
   }
 
+  async function reconnect(accountId: string) {
+    setBusy(`reconnect:${accountId}`);
+    setError('');
+    try {
+      await api.del(`/api/google/accounts/${accountId}`);
+      const { url } = await api.post<{ url: string }>('/api/google/connect');
+      window.location.assign(url);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'تعذر إعادة الربط');
+      setBusy('');
+    }
+  }
+
   async function revoke(accountId: string) {
     if (!window.confirm('إلغاء ربط هذا الحساب؟ الملفات المستوردة تبقى كما هي.')) return;
     setBusy(`revoke:${accountId}`);
@@ -384,7 +398,12 @@ function GooglePhotosPanel() {
               <small>{account.status === 'revoked' ? 'ملغي' : account.status === 'error' ? 'خطأ' : 'مرتبط'} · آخر استخدام: {account.lastUsedAt ? formatDateTime(account.lastUsedAt) : 'لم يُستخدم'}</small>
             </div>
             <div className="row-actions">
-              {account.status !== 'revoked' && (
+              {account.needsPickerScope && (
+                <button className="primary" onClick={() => void reconnect(account.id)} disabled={busy === `reconnect:${account.id}`}>
+                  {busy === `reconnect:${account.id}` ? 'جارٍ التحويل...' : 'إعادة الربط لإذن الصور'}
+                </button>
+              )}
+              {account.status !== 'revoked' && !account.needsPickerScope && (
                 <>
                   <button className="secondary" onClick={() => void startPicker(account.id)} disabled={busy === `picker:${account.id}`}>
                     {busy === `picker:${account.id}` ? 'جارٍ الفتح...' : 'اختيار صور'}
@@ -397,6 +416,9 @@ function GooglePhotosPanel() {
               )}
             </div>
           </div>
+          {account.needsPickerScope && (
+            <small className="muted">هذا الحساب مربوط بدون إذن صور Google. اضغط «إعادة الربط لإذن الصور» ثم وافق على الإذن.</small>
+          )}
           {account.lastError && <small className="muted">{account.lastError}</small>}
         </div>
       ))}

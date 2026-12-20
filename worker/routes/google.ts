@@ -22,6 +22,7 @@ interface AccountRow {
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
+  scopes: string;
 }
 
 function accountView(row: AccountRow) {
@@ -33,13 +34,14 @@ function accountView(row: AccountRow) {
     lastError: row.last_error,
     createdAt: row.created_at,
     lastUsedAt: row.last_used_at,
+    needsPickerScope: !(row.scopes || '').includes('photospicker'),
   };
 }
 
 export async function googleAccounts(ctx: Ctx): Promise<Response> {
   const session = requireSession(ctx.session);
   const rows = await ctx.env.DB.prepare(
-    `SELECT id, email, display_name, status, last_error, created_at, last_used_at, revoked_at
+    `SELECT id, email, display_name, status, last_error, created_at, last_used_at, revoked_at, scopes
      FROM google_accounts WHERE user_id = ? ORDER BY created_at`,
   )
     .bind(session.userId)

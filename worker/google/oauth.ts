@@ -217,12 +217,15 @@ export async function storeAccount(
 
 export async function accountAccessToken(env: Env, accountId: string, userId: string): Promise<string> {
   const row = await env.DB.prepare(
-    'SELECT id, token_cipher, status, revoked_at FROM google_accounts WHERE id = ? AND user_id = ?',
+    'SELECT id, token_cipher, status, revoked_at, scopes FROM google_accounts WHERE id = ? AND user_id = ?',
   )
     .bind(accountId, userId)
-    .first<{ id: string; token_cipher: string; status: string; revoked_at: string | null }>();
+    .first<{ id: string; token_cipher: string; status: string; revoked_at: string | null; scopes: string }>();
   if (!row) throw new HttpError(404, 'حساب Google غير موجود', 'not_found');
   if (row.revoked_at || row.status === 'revoked') throw new HttpError(409, 'هذا الحساب ملغي. أعد الربط', 'google_revoked');
+  if (!(row.scopes || '').includes('photospicker')) {
+    throw new HttpError(409, 'هذا الحساب مربوط بدون إذن الصور. ألغِ الربط ثم أعد الربط حتى يطلب Google الإذن من جديد', 'google_scope_missing');
+  }
   const refresh = await openToken(env.SESSION_SECRET, row.token_cipher);
   const refreshed = await refreshAccessToken(env, refresh);
   await env.DB.prepare('UPDATE google_accounts SET last_used_at = ? WHERE id = ?').bind(new Date().toISOString(), row.id).run();

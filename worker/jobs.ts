@@ -157,8 +157,14 @@ export async function runJob(env: Env, type: string, userId: string, targetId: s
     case 'extract_document':
       return extractDocument(env, userId, targetId);
     case 'google_import': {
+      // Keep working through batches in this invocation instead of waiting for the
+      // next cron tick between them; the run row is the progress record either way.
       const { processImportBatch } = await import('./google/import');
-      await processImportBatch(env, userId, targetId);
+      const deadline = Date.now() + 20_000;
+      for (let round = 0; round < 12; round += 1) {
+        const result = await processImportBatch(env, userId, targetId);
+        if (result.done || Date.now() > deadline) return;
+      }
       return;
     }
     default:

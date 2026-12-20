@@ -42,7 +42,13 @@ async function googleJson<T>(url: string, token: string, init: RequestInit = {})
   const payload = text ? (JSON.parse(text) as T & { error?: { message?: string } }) : ({} as T);
   if (!response.ok) {
     const message = (payload as { error?: { message?: string } }).error?.message ?? `google ${response.status}`;
-    throw new HttpError(response.status === 429 ? 429 : 502, `Google: ${message}`, response.status === 429 ? 'google_rate_limited' : 'google_api_failed');
+    if (response.status === 403 && /insufficient|scope/i.test(message)) {
+      throw new HttpError(403, 'إذن هذا الحساب لا يشمل صور Google. ألغِ الربط ثم أعد الربط ليطلب الإذن من جديد', 'google_scope_missing');
+    }
+    if (response.status === 401) {
+      throw new HttpError(401, 'انتهت صلاحية ربط Google لهذا الحساب. أعد الربط', 'google_refresh_failed');
+    }
+    throw new HttpError(response.status === 429 ? 429 : 502, response.status === 429 ? 'Google يطلب التمهّل. أعد المحاولة بعد قليل' : 'تعذر إكمال الطلب مع Google. أعد المحاولة', response.status === 429 ? 'google_rate_limited' : 'google_api_failed');
   }
   return payload;
 }
@@ -79,8 +85,9 @@ async function listPickedItems(env: Env, accessToken: string, sessionId: string)
   return items.slice(0, MAX_ITEMS_PER_RUN);
 }
 
-async function downloadOriginal(accessToken: string, baseUrl: string): Promise<Uint8Array> {
-  const response = await fetch(`${baseUrl}=d`, { headers: { authorization: `Bearer ${accessToken}` } });
+async function downloadOriginal(accessToken: string, baseUrl: string, isVideo: boolean): Promise<Uint8Array> {
+  // Google serves the still image for =d and the video itself for =dv.
+  const response = await fetch(`${baseUrl}=${isVideo ? 'dv' : 'd'}`, { headers: { authorization: `Bearer ${accessToken}` } });
   if (!response.ok) throw new HttpError(502, `تعذر تنزيل الملف من Google (${response.status})`, 'google_download_failed');
   return new Uint8Array(await response.arrayBuffer());
 }
@@ -210,7 +217,7 @@ export async function processImportBatch(
       if (knownSource) {
         summary.duplicate += 1;
       } else {
-        const bytes = await downloadOriginal(accessToken, file.baseUrl);
+        const bytes = await downloadOriginal(accessToken, file.baseUrl, item.type === 'VIDEO');
         if (bytes.length === 0) throw new HttpError(422, 'ملف فارغ', 'empty_file');
         const sha256 = toHex(await crypto.subtle.digest('SHA-256', bytes));
         const existing = await env.DB.prepare('SELECT id FROM imported_media WHERE user_id = ? AND sha256 = ?')
@@ -257,7 +264,7 @@ export async function processImportBatch(
               capturedAt,
               attachmentId,
               memoryId,
-              JSON.stringify(file.mediaFileMetadata ?? {}),
+              JSON.stringify({ type: item.type ?? null, createTime: item.createTime ?? null, ...(file.mediaFileMetadata ?? {}) }),
               now,
             )
             .run();
@@ -276,6 +283,12 @@ export async function processImportBatch(
       summary.failed += 1;
       summary.lastError = err instanceof Error ? err.message.slice(0, 300) : 'خطأ غير معروف';
     }
+    // Persist progress per file: the app polls this row while he watches.
+    await env.DB.prepare(
+      'UPDATE google_import_runs SET items_seen = ?, items_imported = ?, items_duplicate = ?, items_failed = ?, last_error = ? WHERE id = ?',
+    )
+      .bind(summary.seen, summary.imported, summary.duplicate, summary.failed, summary.lastError, runId)
+      .run();
   }
 
   const done = start + slice.length >= items.length;
