@@ -1,0 +1,221 @@
+import { useEffect, useRef, useState } from 'react';
+import { Check, Copy, Download, HardDriveDownload, Laptop, LogOut, Plus, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
+import { api, ApiError, formatDateTime } from '../api';
+import type { Device, Invite, Job } from '../types';
+import { Loading, Pill } from '../components/ui';
+
+interface AuditEvent {
+  id: string;
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  createdAt: string;
+}
+
+export function SettingsPage({ onLogout, theme, onTheme }: { onLogout: () => void; theme: 'dark' | 'light'; onTheme: (theme: 'dark' | 'light') => void }) {
+  const [devices, setDevices] = useState<Device[] | null>(null);
+  const [invites, setInvites] = useState<Invite[]>([]);
+  const [currentDevice, setCurrentDevice] = useState('');
+  const [newInvite, setNewInvite] = useState<{ code: string; expiresAt: string } | null>(null);
+  const [jobs, setJobs] = useState<Job[]>([]);
+  const [audit, setAudit] = useState<AuditEvent[]>([]);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const [wipeText, setWipeText] = useState('');
+  const [includeFiles, setIncludeFiles] = useState(true);
+  const importRef = useRef<HTMLInputElement>(null);
+
+  async function load() {
+    try {
+      const [deviceData, jobData, auditData] = await Promise.all([
+        api.get<{ devices: Device[]; invites: Invite[]; currentDeviceId: string }>('/api/devices'),
+        api.get<{ jobs: Job[] }>('/api/jobs'),
+        api.get<{ events: AuditEvent[] }>('/api/audit?limit=30'),
+      ]);
+      setDevices(deviceData.devices);
+      setInvites(deviceData.invites);
+      setCurrentDevice(deviceData.currentDeviceId);
+      setJobs(jobData.jobs);
+      setAudit(auditData.events);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'خطأ');
+    }
+  }
+
+  useEffect(() => { void load(); }, []);
+
+  async function createInvite() {
+    try {
+      const result = await api.post<{ code: string; expiresAt: string }>('/api/devices/invites');
+      setNewInvite(result);
+      setNotice('أنشئ رابط جهاز جديد. صالح لمدة ساعة ولمرة واحدة.');
+      await load();
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.message : 'تعذر إنشاء الرابط');
+    }
+  }
+
+  async function revoke(id: string) {
+    if (!window.confirm('إلغاء هذا الجهاز؟ سيتوقف عن الوصول فورًا.')) return;
+    await api.del(`/api/devices/${id}`);
+    await load();
+    setNotice('تم إلغاء الجهاز');
+  }
+
+  async function exportBackup() {
+    try {
+      const data = await api.get<unknown>(`/api/backup/export${includeFiles ? '?files=1' : ''}`);
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `digital-memory-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      setNotice('تم إنشاء النسخة الاحتياطية');
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.message : 'تعذر التصدير');
+    }
+  }
+
+  async function importBackup(file: File) {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as unknown;
+      const result = await api.post<{ report: { created: number; updated: number; skipped: number; files: number; errors: string[] } }>('/api/backup/import', parsed);
+      setNotice(`استيراد: ${result.report.created} جديد، ${result.report.updated} محدث، ${result.report.files} ملف، ${result.report.errors.length} خطأ`);
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.message : 'تعذر الاستيراد');
+    }
+  }
+
+  async function wipe() {
+    if (wipeText !== 'حذف كل البيانات') {
+      setNotice('اكتب العبارة المطلوبة للتأكيد');
+      return;
+    }
+    try {
+      await api.post('/api/account/wipe', { confirm: wipeText });
+      setWipeText('');
+      setNotice('تم حذف كل البيانات');
+      await load();
+    } catch (err) {
+      setNotice(err instanceof ApiError ? err.message : 'تعذر الحذف');
+    }
+  }
+
+  if (!devices) return <Loading />;
+
+  return (
+    <div className="page">
+      <header className="page-head">
+        <div>
+          <h1>الإعدادات والخصوصية</h1>
+          <p>الأجهزة، النسخ الاحتياطي، سجل العمليات، والمظهر.</p>
+        </div>
+      </header>
+      {error && <div className="panel error-panel">{error}</div>}
+      {notice && <div className="notice">{notice}</div>}
+
+      <div className="panel">
+        <div className="panel-head">
+          <h2><Laptop size={16} /> الأجهزة والتسجيل</h2>
+          <button className="primary" onClick={() => void createInvite()}><Plus size={15} /> رابط جهاز جديد</button>
+        </div>
+        <p className="muted">التسجيل بدون كلمة مرور. الرابط صالح لمدة ساعة ولمرة واحدة فقط.</p>
+        {newInvite && (
+          <div className="invite-box">
+            <code dir="ltr">{newInvite.code}</code>
+            <button className="secondary" onClick={() => { void navigator.clipboard.writeText(newInvite.code); setNotice('تم نسخ الرابط'); }}><Copy size={15} /> نسخ</button>
+            <button className="icon-btn" onClick={() => setNewInvite(null)} aria-label="إغلاق"><X size={15} /></button>
+            <small>ينتهي: {formatDateTime(newInvite.expiresAt)}</small>
+          </div>
+        )}
+        <ul className="device-list">
+          {devices.map((device) => (
+            <li key={device.id}>
+              <div>
+                <b>{device.label}</b>
+                <small>أضيف: {formatDateTime(device.createdAt)}</small>
+              </div>
+              {device.id === currentDevice ? <Pill tone="ok">هذا الجهاز</Pill> : device.revokedAt ? <Pill tone="bad">ملغى</Pill> : (
+                <button className="secondary" onClick={() => void revoke(device.id)}>إلغاء</button>
+              )}
+            </li>
+          ))}
+        </ul>
+        {invites.length > 0 && (
+          <div className="invite-list">
+            <span>الروابط:</span>
+            {invites.map((invite) => (
+              <Pill key={invite.id} tone={invite.state === 'valid' ? 'ok' : 'muted'}>{invite.state === 'valid' ? 'صالح' : invite.state === 'used' ? 'مستخدم' : 'منتهٍ'} · {formatDateTime(invite.createdAt)}</Pill>
+            ))}
+          </div>
+        )}
+        <div className="row-actions">
+          <button className="danger" onClick={onLogout}><LogOut size={15} /> إخراج هذا الجهاز</button>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-head"><h2><HardDriveDownload size={16} /> النسخ الاحتياطي والاستعادة</h2></div>
+        <label className="check"><input type="checkbox" checked={includeFiles} onChange={(event) => setIncludeFiles(event.target.checked)} /> تضمين الملفات في التصدير (حتى 40 ميجابايت)</label>
+        <div className="row-actions">
+          <button className="secondary" onClick={() => void exportBackup()}><Download size={15} /> تصدير نسخة</button>
+          <button className="secondary" onClick={() => importRef.current?.click()}><Upload size={15} /> استيراد نسخة</button>
+          <input ref={importRef} hidden type="file" accept="application/json,.json" onChange={(event) => { const file = event.target.files?.[0]; if (file) void importBackup(file); event.currentTarget.value = ''; }} />
+        </div>
+        <p className="muted">الاستيراد لا يكرر السجلات: كل ذكرى تُطابق بمعرّفها الأصلي.</p>
+      </div>
+
+      <div className="panel">
+        <div className="panel-head"><h2><ShieldCheck size={16} /> الخصوصية</h2></div>
+        <ul className="privacy-list">
+          <li>كل السجلات مرتبطة بمالكها، وكل طلب يتحقق من الجلسة والجهاز على الخادم.</li>
+          <li>الملفات خاصة ولا تُقدَّم إلا برابط موقّع مؤقت أو بجلسة صالحة.</li>
+          <li>التفريغ والتضمين واستخراج الكيانات تتم عبر Workers AI داخل حساب Cloudflare نفسه، ولا تُرسل إلى مزود خارجي.</li>
+          <li>لا تُعدّل الكيانات أو الملخصات المحتوى الأصلي؛ هي طبقة إضافية قابلة للحذف.</li>
+        </ul>
+        <div className="wipe-box">
+          <span>حذف كل البيانات نهائيًا:</span>
+          <input className="field" value={wipeText} onChange={(event) => setWipeText(event.target.value)} placeholder="اكتب: حذف كل البيانات" />
+          <button className="danger" onClick={() => void wipe()}><Trash2 size={15} /> حذف</button>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-head"><h2>المظهر</h2></div>
+        <div className="tabs">
+          <button className={theme === 'dark' ? 'active' : ''} onClick={() => onTheme('dark')}>داكن</button>
+          <button className={theme === 'light' ? 'active' : ''} onClick={() => onTheme('light')}>فاتح</button>
+        </div>
+      </div>
+
+      <div className="panel">
+        <div className="panel-head"><h2>مهام المعالجة</h2></div>
+        {jobs.length === 0 && <p className="muted">لا مهام.</p>}
+        <ul className="job-list">
+          {jobs.slice(0, 12).map((job) => (
+            <li key={job.id}>
+              <Pill tone={job.status === 'done' ? 'ok' : job.status === 'failed' ? 'bad' : 'muted'}>{job.status}</Pill>
+              <span>{job.type}</span>
+              <small>{job.attempts}/{job.maxAttempts} · {formatDateTime(job.updatedAt)}</small>
+              {job.lastError && <small className="bad-text">{job.lastError}</small>}
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <div className="panel">
+        <div className="panel-head"><h2>سجل العمليات</h2></div>
+        <ul className="audit-list">
+          {audit.map((event) => (
+            <li key={event.id}><Check size={13} /><span>{event.action}</span><small>{event.targetType} · {formatDateTime(event.createdAt)}</small></li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+}

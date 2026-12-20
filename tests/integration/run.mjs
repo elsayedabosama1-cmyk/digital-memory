@@ -1,0 +1,366 @@
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import { BASE, Client, ENROLL_CODE, d1, makePdf, makePng, sha256 } from './helpers.mjs';
+
+const results = [];
+let failed = 0;
+
+async function test(name, fn) {
+  try {
+    await fn();
+    results.push({ name, ok: true });
+    console.log(`ok   ${name}`);
+  } catch (error) {
+    failed += 1;
+    results.push({ name, ok: false, error: error.message });
+    console.log(`FAIL ${name}: ${error.message}`);
+  }
+}
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function assertEqual(actual, expected, message) {
+  if (actual !== expected) throw new Error(`${message} (expected ${expected}, got ${actual})`);
+}
+
+async function waitForServer(timeoutMs = 60000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    try {
+      const response = await fetch(`${BASE}/api/health`);
+      if (response.ok) return true;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  }
+  throw new Error('server did not start');
+}
+
+function resetDatabase() {
+  const tables = [
+    'transcripts', 'memory_chunks', 'entities', 'memory_relations', 'memory_tags', 'attachments',
+    'processing_jobs', 'audit_events', 'memories', 'tags', 'categories', 'enroll_codes', 'sessions',
+    'devices', 'users', 'rate_limits', 'file_blobs', 'settings',
+  ];
+  const sql = tables.map((table) => `DELETE FROM ${table};`).join('\n') + '\nDELETE FROM memories_fts;';
+  d1(sql);
+}
+
+async function main() {
+  console.log('applying migrations...');
+  await new Promise((resolve, reject) => {
+    const child = spawn('npx', ['wrangler', 'd1', 'migrations', 'apply', 'digital-memory-db', '--local'], { stdio: 'ignore' });
+    child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error('migration failed'))));
+  });
+  resetDatabase();
+
+  console.log('starting wrangler dev...');
+  const server = spawn('npx', ['wrangler', 'dev', '--local', '--port', '8787', '--ip', '127.0.0.1'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    detached: true,
+    env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
+  });
+  const logFile = fs.createWriteStream('/tmp/wrangler-dev.log');
+  server.stdout.pipe(logFile);
+  server.stderr.pipe(logFile);
+
+  try {
+    await waitForServer();
+    console.log('server ready\n');
+    await runTests();
+  } finally {
+    try {
+      process.kill(-server.pid, 'SIGKILL');
+    } catch {
+      server.kill('SIGKILL');
+    }
+    try {
+      execFileSync('pkill', ['-f', '[w]orkerd'], { stdio: 'ignore' });
+    } catch {}
+  }
+
+  const passed = results.length - failed;
+  console.log(`\n${passed}/${results.length} integration tests passed`);
+  if (failed > 0) {
+    console.log('failures:');
+    for (const item of results.filter((entry) => !entry.ok)) console.log(` - ${item.name}: ${item.error}`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+async function runTests() {
+  const anon = new Client();
+  const owner = new Client();
+  const owner2 = new Client();
+
+  await test('health reports database and storage driver', async () => {
+    const response = await anon.get('/api/health');
+    assertEqual(response.status, 200, 'health status');
+    assert(response.body.ok === true, 'database not ok');
+    assert(['d1', 'r2'].includes(response.body.storage), 'storage driver missing');
+  });
+
+  await test('unauthenticated requests are rejected', async () => {
+    const response = await anon.get('/api/memories');
+    assertEqual(response.status, 401, 'expected 401');
+    const stats = await anon.get('/api/stats');
+    assertEqual(stats.status, 401, 'stats should be protected');
+  });
+
+  await test('mutations require the client header (csrf guard)', async () => {
+    const response = await anon.request('POST', '/api/memories', { body: { title: 'x' }, client: false });
+    assertEqual(response.status, 403, 'expected 403 without header');
+  });
+
+  await test('wrong enrollment code is rejected', async () => {
+    const response = await anon.post('/api/enroll', { code: 'wrong-code', label: 'test' });
+    assertEqual(response.status, 400, 'expected 400');
+  });
+
+  await test('first device enrolls with the recovery code', async () => {
+    const response = await owner.post('/api/enroll', { code: ENROLL_CODE, label: 'جهاز الاختبار' });
+    assertEqual(response.status, 200, 'enroll status');
+    assert(response.body.enrolled === true, 'not enrolled');
+    const session = await owner.get('/api/session');
+    assert(session.body.authenticated === true, 'session not authenticated');
+    assertEqual(session.body.devices, 1, 'device count');
+  });
+
+  await test('recovery code stops working once a device exists', async () => {
+    const response = await anon.post('/api/enroll', { code: ENROLL_CODE, label: 'جهاز ثان' });
+    assertEqual(response.status, 403, 'expected 403');
+    assertEqual(response.body.error.code, 'recovery_locked', 'error code');
+  });
+
+  let memoryId = '';
+  await test('create memory persists and is returned', async () => {
+    const response = await owner.post('/api/memories', {
+      title: 'قرار مشروع الذاكرة الرقمية',
+      content: 'اتفقنا يوم 2026-12-20 على إطلاق النسخة الأولى من التطبيق، والميزانية 1500 جنيه.',
+      category: 'قرارات',
+      tags: ['مشروع', 'قرار'],
+      occurredAt: '2026-12-20T10:00:00.000Z',
+    });
+    assertEqual(response.status, 201, 'create status');
+    memoryId = response.body.memory.id;
+    assert(memoryId, 'missing id');
+    assertEqual(response.body.memory.tags.length, 2, 'tags count');
+  });
+
+  await test('list returns the memory with its tags', async () => {
+    const response = await owner.get('/api/memories');
+    assertEqual(response.status, 200, 'list status');
+    const found = response.body.memories.find((memory) => memory.id === memoryId);
+    assert(found, 'memory missing from list');
+    assert(found.tags.includes('مشروع'), 'tags not joined');
+  });
+
+  await test('update changes fields and keeps owner scope', async () => {
+    const response = await owner.patch(`/api/memories/${memoryId}`, { title: 'قرار المشروع المحدث', favorite: true });
+    assertEqual(response.status, 200, 'update status');
+    assertEqual(response.body.memory.title, 'قرار المشروع المحدث', 'title not updated');
+    assertEqual(response.body.memory.favorite, true, 'favorite not set');
+  });
+
+  await test('invalid memory input is rejected', async () => {
+    const empty = await owner.post('/api/memories', { title: '   ', content: '' });
+    assertEqual(empty.status, 400, 'empty memory should fail');
+    const badUrl = await owner.post('/api/memories', { title: 'x', sourceUrl: 'javascript:alert(1)' });
+    assertEqual(badUrl.status, 400, 'bad url should fail');
+  });
+
+  let attachmentId = '';
+  const png = makePng();
+  await test('image upload stores real bytes', async () => {
+    const response = await owner.upload(`/api/memories/${memoryId}/attachments`, png, 'نقطة.png', 'image/png');
+    assertEqual(response.status, 201, 'upload status');
+    attachmentId = response.body.attachment.id;
+    assertEqual(response.body.attachment.size, png.length, 'stored size');
+  });
+
+  await test('download returns identical bytes', async () => {
+    const response = await owner.get(`/api/attachments/${attachmentId}/download`);
+    assertEqual(response.status, 200, 'download status');
+    assertEqual(response.body.length, png.length, 'downloaded length');
+    assertEqual(Buffer.compare(Buffer.from(response.body), Buffer.from(png)), 0, 'bytes differ');
+  });
+
+  await test('download requires a session', async () => {
+    const response = await anon.get(`/api/attachments/${attachmentId}/download`);
+    assertEqual(response.status, 401, 'expected 401');
+  });
+
+  await test('signed link works, rejects tampering and expiry', async () => {
+    const link = await owner.get(`/api/attachments/${attachmentId}/link`);
+    assertEqual(link.status, 200, 'link status');
+    const url = link.body.url;
+    const ok = await anon.get(url);
+    assertEqual(ok.status, 200, 'signed url should load');
+    const tampered = await anon.get(`${url.slice(0, -2)}xx`);
+    assertEqual(tampered.status, 403, 'tampered signature should fail');
+    const expired = await anon.get(url.replace(/exp=\d+/, 'exp=1000000000'));
+    assertEqual(expired.status, 410, 'expired link should fail');
+  });
+
+  await test('upload rejects spoofed and oversized payloads', async () => {
+    const bad = await owner.upload(`/api/memories/${memoryId}/attachments`, new Uint8Array([0, 1, 2, 3, 4]), 'x.zip', 'application/zip');
+    assertEqual(bad.status, 415, 'unknown type should be rejected');
+    const empty = await owner.upload(`/api/memories/${memoryId}/attachments`, new Uint8Array(), 'empty.txt', 'text/plain');
+    assertEqual(empty.status, 400, 'empty file should be rejected');
+  });
+
+  await test('pdf upload extracts text and indexes it', async () => {
+    const pdf = makePdf('Digital Memory integration evidence 2026');
+    const upload = await owner.upload(`/api/memories/${memoryId}/attachments`, pdf, 'evidence.pdf', 'application/pdf');
+    assertEqual(upload.status, 201, 'pdf upload');
+    const drain = await owner.post('/api/jobs/drain');
+    assertEqual(drain.status, 200, 'drain status');
+    const detail = await owner.get(`/api/memories/${memoryId}`);
+    const pdfAttachment = detail.body.memory.attachments.find((item) => item.filename === 'evidence.pdf');
+    assert(pdfAttachment, 'pdf attachment missing');
+    assertEqual(pdfAttachment.extractStatus, 'extracted', 'pdf text not extracted');
+    const search = await owner.get('/api/search?q=evidence&mode=lexical');
+    assert(search.body.results.some((item) => item.memoryId === memoryId), 'extracted text not searchable');
+  });
+
+  await test('lexical search finds arabic content with snippet', async () => {
+    const response = await owner.get(`/api/search?q=${encodeURIComponent('المشروع')}&mode=lexical`);
+    assertEqual(response.status, 200, 'search status');
+    assert(response.body.results.length > 0, 'no results');
+    const hit = response.body.results[0];
+    assert(hit.snippet.length > 0, 'missing snippet');
+    assert(hit.lexicalScore > 0, 'missing lexical score');
+  });
+
+  await test('semantic search runs or reports unavailable honestly', async () => {
+    const response = await owner.get(`/api/search?q=${encodeURIComponent('متى قررنا إطلاق التطبيق')}&mode=semantic`);
+    assertEqual(response.status, 200, 'semantic status');
+    assert(typeof response.body.semantic.available === 'boolean', 'missing availability flag');
+    if (response.body.semantic.available) {
+      assert(response.body.results.length > 0, 'semantic search returned nothing');
+    }
+  });
+
+  await test('timeline separates occurrence date from record date', async () => {
+    const response = await owner.get('/api/timeline');
+    assertEqual(response.status, 200, 'timeline status');
+    const event = response.body.events.find((item) => item.id === memoryId);
+    assert(event, 'event missing');
+    assert(event.occurredAt, 'occurredAt missing');
+    assert(event.recordedAt, 'recordedAt missing');
+    assert(event.occurredAt !== event.recordedAt, 'dates should differ in this fixture');
+  });
+
+  await test('archive and restore round trip', async () => {
+    await owner.post(`/api/memories/${memoryId}/archive`);
+    const archived = await owner.get('/api/memories?view=archive');
+    assert(archived.body.memories.some((item) => item.id === memoryId), 'not archived');
+    await owner.post(`/api/memories/${memoryId}/archive?restore=1`);
+    const active = await owner.get('/api/memories');
+    assert(active.body.memories.some((item) => item.id === memoryId), 'not restored');
+  });
+
+  await test('backup export contains data and import is idempotent', async () => {
+    const exported = await owner.get('/api/backup/export');
+    assertEqual(exported.status, 200, 'export status');
+    assert(exported.body.memories.length >= 1, 'export empty');
+    const before = await owner.get('/api/memories');
+    const imported = await owner.post('/api/backup/import', exported.body);
+    assertEqual(imported.status, 200, 'import status');
+    assertEqual(imported.body.report.created, 0, 'import duplicated rows');
+    assert(imported.body.report.updated >= 1, 'nothing updated');
+    const after = await owner.get('/api/memories');
+    assertEqual(after.body.memories.length, before.body.memories.length, 'row count changed');
+  });
+
+  await test('second device enrolls with a single use invite', async () => {
+    const invite = await owner.post('/api/devices/invites');
+    assertEqual(invite.status, 200, 'invite status');
+    const enrolled = await owner2.post('/api/enroll', { code: invite.body.code, label: 'جهاز ثان' });
+    assertEqual(enrolled.status, 200, 'invite enroll status');
+    assertEqual(enrolled.body.method, 'invite', 'method');
+    const reused = await anon.post('/api/enroll', { code: invite.body.code, label: 'ثالث' });
+    assertEqual(reused.status, 400, 'invite must be single use');
+    const devices = await owner.get('/api/devices');
+    assertEqual(devices.body.devices.filter((device) => !device.revokedAt).length, 2, 'device count');
+  });
+
+  await test('revoking a device kills its session', async () => {
+    const devices = await owner.get('/api/devices');
+    const second = devices.body.devices.find((device) => device.id !== devices.body.currentDeviceId && !device.revokedAt);
+    assert(second, 'second device missing');
+    const revoke = await owner.del(`/api/devices/${second.id}`);
+    assertEqual(revoke.status, 200, 'revoke status');
+    const session = await owner2.get('/api/session');
+    assertEqual(session.body.authenticated, false, 'revoked device still authenticated');
+    const blocked = await owner2.get('/api/memories');
+    assertEqual(blocked.status, 401, 'revoked device still has access');
+  });
+
+  await test('a second user cannot read, update, delete or download owner data', async () => {
+    const secret = 'isolation-secret-value';
+    d1(`INSERT INTO users (id, name, created_at) VALUES ('user-b', 'B', '2026-01-01T00:00:00.000Z');
+INSERT INTO devices (id, user_id, label, created_at) VALUES ('device-b', 'user-b', 'B device', '2026-01-01T00:00:00.000Z');
+INSERT INTO sessions (id, user_id, device_id, token_hash, created_at, expires_at) VALUES ('session-b', 'user-b', 'device-b', '${sha256(secret)}', '2026-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z');`);
+    const attacker = new Client();
+    attacker.cookies.set('dm_session', `session-b.${secret}`);
+    const session = await attacker.get('/api/session');
+    assertEqual(session.body.authenticated, true, 'attacker session invalid');
+    const read = await attacker.get(`/api/memories/${memoryId}`);
+    assertEqual(read.status, 404, 'cross user read allowed');
+    const update = await attacker.patch(`/api/memories/${memoryId}`, { title: 'hacked' });
+    assertEqual(update.status, 404, 'cross user update allowed');
+    const download = await attacker.get(`/api/attachments/${attachmentId}/download`);
+    assertEqual(download.status, 404, 'cross user download allowed');
+    const remove = await attacker.del(`/api/memories/${memoryId}?permanent=1`);
+    assertEqual(remove.status, 404, 'cross user delete allowed');
+    const list = await attacker.get('/api/memories');
+    assertEqual(list.body.memories.length, 0, 'cross user list leaked data');
+    const search = await attacker.get('/api/search?q=المشروع');
+    assertEqual(search.body.results.length, 0, 'cross user search leaked data');
+    const files = await attacker.get('/api/files');
+    assertEqual(files.body.files.length, 0, 'cross user files leaked');
+    const backup = await attacker.get('/api/backup/export');
+    assertEqual(backup.body.memories.length, 0, 'cross user backup leaked');
+    d1("DELETE FROM sessions WHERE id = 'session-b'; DELETE FROM devices WHERE id = 'device-b'; DELETE FROM users WHERE id = 'user-b';");
+  });
+
+  await test('logout revokes the session cookie', async () => {
+    const invite = await owner.post('/api/devices/invites');
+    const temp = new Client();
+    const enrolled = await temp.post('/api/enroll', { code: invite.body.code, label: 'مؤقت' });
+    assertEqual(enrolled.status, 200, 'temp enroll');
+    const before = await temp.get('/api/session');
+    assertEqual(before.body.authenticated, true, 'temp session');
+    const logout = await temp.post('/api/logout');
+    assertEqual(logout.status, 200, 'logout status');
+    const after = await temp.get('/api/memories');
+    assertEqual(after.status, 401, 'session survived logout');
+  });
+
+  await test('audit log records security events', async () => {
+    const response = await owner.get('/api/audit?limit=100');
+    const actions = response.body.events.map((event) => event.action);
+    assert(actions.includes('device.enrolled'), 'enroll not audited');
+    assert(actions.includes('memory.created'), 'create not audited');
+    assert(actions.includes('backup.exported'), 'export not audited');
+  });
+
+  await test('wipe removes all memories and files', async () => {
+    const response = await owner.post('/api/account/wipe', { confirm: 'حذف كل البيانات' });
+    assertEqual(response.status, 200, 'wipe status');
+    const list = await owner.get('/api/memories');
+    assertEqual(list.body.memories.length, 0, 'memories remain');
+    const files = await owner.get('/api/files');
+    assertEqual(files.body.files.length, 0, 'files remain');
+    const stats = await owner.get('/api/stats');
+    assertEqual(stats.body.counts.memories, 0, 'stats not reset');
+  });
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
