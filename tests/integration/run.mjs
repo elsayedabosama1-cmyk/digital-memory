@@ -61,7 +61,11 @@ async function main() {
   if (!fs.existsSync('dist/index.html')) fs.writeFileSync('dist/index.html', '<!doctype html><title>Digital Memory</title>');
 
   console.log('starting wrangler dev...');
-  const server = spawn('npx', ['wrangler', 'dev', '--local', '--port', '8787', '--ip', '127.0.0.1'], {
+  const server = spawn('npx', [
+    'wrangler', 'dev', '--local', '--port', '8787', '--ip', '127.0.0.1',
+    '--var', 'SESSION_SECRET:integration-test-session-secret',
+    '--var', `ENROLL_CODE:${ENROLL_CODE}`,
+  ], {
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
     env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
