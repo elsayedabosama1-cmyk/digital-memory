@@ -18,10 +18,13 @@ import {
   Trash2,
   Upload,
   X,
+  Mic,
+  Film,
 } from 'lucide-react';
-import { api, ApiError, formatBytes, formatClock, formatDate, formatDateTime } from '../api';
+import { api, ApiError, formatBytes, formatClock, formatDate, formatDateTime, formatOccurredDate } from '../api';
 import type { Attachment, Memory, MemoryDetailResponse, MemoryKind, Transcript } from '../types';
 import { Empty, Loading, Modal, Pill } from '../components/ui';
+import { Recorder } from '../components/Recorder';
 
 const KINDS: { value: MemoryKind; label: string }[] = [
   { value: 'note', label: 'ملاحظة' },
@@ -71,6 +74,15 @@ function toDraft(memory: Memory): Draft {
   };
 }
 
+interface StagedFile {
+  key: string;
+  file: File;
+  state: 'pending' | 'uploading' | 'done' | 'error';
+  progress: number;
+  error?: string;
+  previewUrl?: string;
+}
+
 export function MemoryEditor({
   memory,
   onClose,
@@ -83,10 +95,76 @@ export function MemoryEditor({
   const [draft, setDraft] = useState<Draft>(memory ? toDraft(memory) : emptyDraft());
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [recording, setRecording] = useState(false);
+  const [staged, setStaged] = useState<StagedFile[]>([]);
+  const [existing, setExisting] = useState<Attachment[]>(memory?.attachments ?? []);
+  const [audioWarning, setAudioWarning] = useState(false);
+  const [uploadNote, setUploadNote] = useState('');
+  const createdIdRef = useRef<string>(memory?.id ?? '');
+  const [linkError, setLinkError] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
 
-  async function save() {
-    setBusy(true);
+  function validateLink() {
+    const value = draft.sourceUrl.trim();
+    if (!value) {
+      setLinkError('اكتب رابطًا أولًا');
+      return;
+    }
+    try {
+      const url = new URL(value);
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('scheme');
+      setLinkError('');
+    } catch {
+      setLinkError('الرابط غير صالح. يجب أن يبدأ بـ http أو https');
+    }
+  }
+
+  function addFiles(files: FileList | File[] | null) {
+    if (!files) return;
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    setAudioWarning(false);
+    setStaged((current) => [
+      ...current,
+      ...list.map((file) => ({
+        key: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 8)}`,
+        file,
+        state: 'pending' as const,
+        progress: 0,
+        previewUrl: file.type.startsWith('image/') || file.type.startsWith('video/') || file.type.startsWith('audio/')
+          ? URL.createObjectURL(file)
+          : undefined,
+      })),
+    ]);
+  }
+
+  function removeStaged(key: string) {
+    setStaged((current) => {
+      const target = current.find((item) => item.key === key);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      return current.filter((item) => item.key !== key);
+    });
+  }
+
+  async function removeExisting(id: string) {
+    if (!window.confirm('حذف هذا المرفق من الذكرى؟')) return;
+    try {
+      await api.del(`/api/attachments/${id}`);
+      setExisting((current) => current.filter((item) => item.id !== id));
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'تعذر حذف المرفق');
+    }
+  }
+
+  async function save(force = false) {
     setError('');
+    const hasAttachment = staged.length > 0 || existing.length > 0;
+    if (draft.kind === 'audio' && !hasAttachment && !force) {
+      setAudioWarning(true);
+      return;
+    }
+    setBusy(true);
+    setAudioWarning(false);
     const payload = {
       title: draft.title,
       content: draft.content,
@@ -94,25 +172,72 @@ export function MemoryEditor({
       category: draft.category.trim() || 'عام',
       tags: draft.tags.split(/[،,]/).map((tag) => tag.trim()).filter(Boolean),
       sourceUrl: draft.sourceUrl.trim() || null,
-      occurredAt: draft.occurredAt ? new Date(draft.occurredAt).toISOString() : null,
+      occurredAt: draft.occurredAt ? `${draft.occurredAt}T12:00:00.000Z` : null,
       occurredPrecision: 'day',
       pinned: draft.pinned,
       favorite: draft.favorite,
     };
+    let created: Memory;
     try {
-      const result = memory
-        ? await api.patch<{ memory: Memory }>(`/api/memories/${memory.id}`, payload)
+      const existingId = createdIdRef.current || memory?.id;
+      const result = existingId
+        ? await api.patch<{ memory: Memory }>(`/api/memories/${existingId}`, payload)
         : await api.post<{ memory: Memory }>('/api/memories', payload);
-      onSaved(result.memory);
+      created = result.memory;
+      createdIdRef.current = result.memory.id;
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'تعذر الحفظ');
-    } finally {
       setBusy(false);
+      return;
     }
+    const memoryId = created.id;
+
+    let failures = 0;
+    const failureNotes: string[] = [];
+    const total = staged.length;
+    let done = 0;
+    for (const item of staged) {
+      setStaged((current) => current.map((entry) => (entry.key === item.key ? { ...entry, state: 'uploading', progress: 0 } : entry)));
+      setUploadNote(`جارٍ رفع ${done + 1} من ${total}: ${item.file.name}`);
+      try {
+        await api.upload(`/api/memories/${memoryId}/attachments`, item.file, (percent) => {
+          setStaged((current) => current.map((entry) => (entry.key === item.key ? { ...entry, progress: percent } : entry)));
+        });
+        done += 1;
+        setStaged((current) => current.map((entry) => (entry.key === item.key ? { ...entry, state: 'done', progress: 100 } : entry)));
+      } catch (err) {
+        failures += 1;
+        const message = err instanceof ApiError ? err.message : 'تعذر رفع الملف';
+        failureNotes.push(`${item.file.name}: ${message}`);
+        setStaged((current) => current.map((entry) => (entry.key === item.key ? { ...entry, state: 'error', error: message } : entry)));
+      }
+    }
+    setUploadNote('');
+    setBusy(false);
+
+    if (failures > 0) {
+      const summary = failureNotes.length ? failureNotes.join(' · ') : 'سبب غير معروف';
+      setError(`حُفظت الذكرى لكن ${failures} من المرفقات لم تُرفع. ${summary}. أعد المحاولة أو أزل الملف الفاشل.`);
+      const detail = await api.get<MemoryDetailResponse>(`/api/memories/${memoryId}`).catch(() => null);
+      if (detail) setExisting(detail.memory.attachments);
+      setStaged((current) => current.filter((item) => item.state === 'error'));
+      return;
+    }
+    const detail = await api.get<MemoryDetailResponse>(`/api/memories/${memoryId}`).catch(() => null);
+    onSaved(detail ? detail.memory : created);
   }
 
   return (
     <Modal title={memory ? 'تعديل الذكرى' : 'ذكرى جديدة'} subtitle="كل حقل يُحفظ في الخادم ويفهرس للبحث" onClose={onClose}>
+      {recording && (
+        <div className="recorder-sheet">
+          <div className="panel-head"><h2>تسجيل صوتي</h2></div>
+          <Recorder
+            onRecorded={(file) => { addFiles([file]); setRecording(false); }}
+            onClose={() => setRecording(false)}
+          />
+        </div>
+      )}
       <label htmlFor="memory-title">العنوان</label>
       <input id="memory-title" className="field" value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} placeholder="عنوان واضح" />
       <label htmlFor="memory-content">المحتوى</label>
@@ -133,7 +258,15 @@ export function MemoryEditor({
       <div className="two-fields">
         <div>
           <label htmlFor="memory-date">تاريخ الواقعة</label>
-          <input id="memory-date" className="field" type="date" value={draft.occurredAt} onChange={(event) => setDraft({ ...draft, occurredAt: event.target.value })} />
+          <input
+            id="memory-date"
+            className="field date-field"
+            type="date"
+            dir="ltr"
+            value={draft.occurredAt}
+            onChange={(event) => setDraft({ ...draft, occurredAt: event.target.value })}
+          />
+          <small className="date-preview">{draft.occurredAt ? formatOccurredDate(draft.occurredAt) : 'لم يُحدد التاريخ'}</small>
         </div>
         <div>
           <label htmlFor="memory-tags">الوسوم (فاصلة)</label>
@@ -146,14 +279,118 @@ export function MemoryEditor({
           <input id="memory-url" className="field" dir="ltr" value={draft.sourceUrl} onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })} placeholder="https://..." />
         </>
       )}
+
+      <label>المرفقات</label>
+      <div className="attach-box">
+        <div className="attach-actions">
+          <button type="button" className="secondary" onClick={() => setRecording(true)}><Mic size={16} /> تسجيل صوتي</button>
+          <button type="button" className="secondary" onClick={() => fileRef.current?.click()}><Upload size={16} /> اختيار ملف</button>
+          <input
+            ref={fileRef}
+            hidden
+            type="file"
+            multiple
+            accept="image/*,application/pdf,text/plain,.docx,audio/*,video/*"
+            onChange={(event) => { addFiles(event.target.files); event.currentTarget.value = ''; }}
+          />
+        </div>
+        {(existing.length > 0 || staged.length > 0) ? (
+          <ul className="attach-list">
+            {existing.map((attachment) => (
+              <li key={attachment.id}>
+                <span className={`type-icon ${attachment.kind}`}>{kindIcon(attachment.kind)}</span>
+                <div className="attach-info">
+                  <b>{attachment.filename}</b>
+                  <small>{formatBytes(attachment.size)} · محفوظ</small>
+                </div>
+                <a className="icon-btn" href={`/api/attachments/${attachment.id}/download`} aria-label="تنزيل المرفق"><Download size={14} /></a>
+                <button type="button" className="icon-btn" onClick={() => void removeExisting(attachment.id)} aria-label="إزالة المرفق"><Trash2 size={14} /></button>
+              </li>
+            ))}
+            {staged.map((item) => (
+              <li key={item.key}>
+                {item.file.type.startsWith('image/') && item.previewUrl ? (
+                  <img className="attach-thumb" src={item.previewUrl} alt={item.file.name} />
+                ) : (
+                  <span className={`type-icon ${item.file.type.startsWith('audio/') ? 'audio' : item.file.type.startsWith('video/') ? 'video' : 'document'}`}>
+                    {item.file.type.startsWith('audio/') ? <FileAudio size={17} /> : item.file.type.startsWith('video/') ? <Film size={17} /> : <FileText size={17} />}
+                  </span>
+                )}
+                <div className="attach-info">
+                  <b>{item.file.name}</b>
+                  <small>
+                    {formatBytes(item.file.size)} ·{' '}
+                    {item.state === 'pending' && 'سيُرفع عند الحفظ'}
+                    {item.state === 'uploading' && `جارٍ الرفع ${item.progress}%`}
+                    {item.state === 'done' && 'تم الرفع'}
+                    {item.state === 'error' && <span className="bad-text">{item.error}</span>}
+                  </small>
+                  {item.state === 'uploading' && (
+                    <span className="progress"><span style={{ width: `${item.progress}%` }} /></span>
+                  )}
+                  {item.previewUrl && item.file.type.startsWith('audio/') && (
+                    <audio controls src={item.previewUrl} preload="metadata" className="attach-media" />
+                  )}
+                  {item.previewUrl && item.file.type.startsWith('video/') && (
+                    <video controls src={item.previewUrl} preload="metadata" className="attach-media" />
+                  )}
+                </div>
+                <button type="button" className="icon-btn" onClick={() => removeStaged(item.key)} aria-label="إزالة الملف"><X size={14} /></button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted attach-empty">لا مرفقات بعد. سجّل صوتًا أو اختر ملفًا، وسيُرفع مع الحفظ.</p>
+        )}
+        {uploadNote && <p className="muted">{uploadNote}</p>}
+        <div className="link-row">
+          <input
+            className="field"
+            dir="ltr"
+            value={draft.sourceUrl}
+            onChange={(event) => { setDraft({ ...draft, sourceUrl: event.target.value }); setLinkError(''); }}
+            placeholder="https://example.com/article"
+            aria-label="رابط مرفق"
+          />
+          <button type="button" className="secondary" onClick={validateLink}><LinkIcon size={15} /> تحقق</button>
+        </div>
+        {linkError && <p className="bad-text link-note">{linkError}</p>}
+        {draft.sourceUrl && !linkError && (
+          <div className="link-preview">
+            <LinkIcon size={15} />
+            <a href={draft.sourceUrl} target="_blank" rel="noreferrer">{draft.sourceUrl}</a>
+            <button type="button" className="icon-btn" onClick={() => setDraft({ ...draft, sourceUrl: '' })} aria-label="إزالة الرابط"><X size={13} /></button>
+          </div>
+        )}
+      </div>
+
       <div className="checks">
         <label className="check"><input type="checkbox" checked={draft.pinned} onChange={(event) => setDraft({ ...draft, pinned: event.target.checked })} /> تثبيت</label>
         <label className="check"><input type="checkbox" checked={draft.favorite} onChange={(event) => setDraft({ ...draft, favorite: event.target.checked })} /> مفضلة</label>
       </div>
+      {audioWarning && (
+        <div className="form-error" role="alert">
+          النوع «تسجيل صوتي» بدون أي تسجيل أو ملف مرفق. سجّل الآن، أو احفظ الذكرى كنص عادي.
+          <div className="row-actions" style={{ marginTop: 8 }}>
+            <button type="button" className="secondary" onClick={() => { setRecording(true); setAudioWarning(false); }}><Mic size={15} /> تسجيل الآن</button>
+            <button type="button" className="secondary" onClick={() => setDraft({ ...draft, kind: 'note' })}>تغيير النوع إلى ملاحظة</button>
+            <button type="button" className="danger" onClick={() => void save(true)}>حفظ بدون مرفق</button>
+          </div>
+        </div>
+      )}
       {error && <div className="form-error" role="alert">{error}</div>}
       <div className="dialog-actions">
-        <button className="secondary" onClick={onClose}>إلغاء</button>
-        <button className="primary" onClick={save} disabled={busy}><Check size={17} /> {busy ? 'جارٍ الحفظ...' : 'حفظ'}</button>
+        <button type="button" className="secondary" onClick={onClose}>إغلاق</button>
+        <button type="button" className="primary" onClick={() => void save()} disabled={busy}>
+          <Check size={17} />
+          {uploadNote
+            ? uploadNote.replace('جارٍ رفع ', 'جارٍ رفع ')
+            : busy
+              ? 'جارٍ الحفظ...'
+              : memory
+                ? 'حفظ التعديلات'
+                : 'حفظ الذكرى'}
+        </button>
       </div>
     </Modal>
   );
