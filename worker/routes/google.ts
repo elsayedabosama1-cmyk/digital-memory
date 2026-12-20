@@ -123,6 +123,13 @@ export async function googleImport(ctx: Ctx): Promise<Response> {
   return json({ runId, status: 'running' }, { status: 202 });
 }
 
+export async function googlePickerState(ctx: Ctx): Promise<Response> {
+  const session = requireSession(ctx.session);
+  const token = await accountAccessToken(ctx.env, ctx.params.id, session.userId);
+  const state = await pickerSessionState(ctx.env, token, ctx.params.sessionId);
+  return json(state);
+}
+
 export async function googleRuns(ctx: Ctx): Promise<Response> {
   const session = requireSession(ctx.session);
   const rows = await ctx.env.DB.prepare(

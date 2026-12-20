@@ -247,6 +247,7 @@ function GooglePhotosPanel() {
   const [configured, setConfigured] = useState(true);
   const [accounts, setAccounts] = useState<GoogleAccount[]>([]);
   const [sessions, setSessions] = useState<Record<string, string>>({});
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
@@ -291,11 +292,28 @@ function GooglePhotosPanel() {
       const created = await api.post<{ id: string; pickerUri: string }>(`/api/google/accounts/${accountId}/picker`);
       setSessions((current) => ({ ...current, [accountId]: created.id }));
       if (created.pickerUri) window.open(created.pickerUri, '_blank', 'noopener');
-      setNote('اختر الصور والفيديو في صفحة Google، ثم اضغط استيراد.');
+      setNote('اختر الصور والفيديو في صفحة Google. سيتحوّل الزر إلى جاهز بمجرد أن تؤكد اختيارك هناك.');
+      void pollPicked(accountId, created.id);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'تعذر بدء الاختيار');
     } finally {
       setBusy('');
+    }
+  }
+
+  async function pollPicked(accountId: string, sessionId: string) {
+    for (let attempt = 0; attempt < 240; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 5000));
+      try {
+        const state = await api.get<{ ready: boolean }>(`/api/google/accounts/${accountId}/picker/${sessionId}`);
+        if (state.ready) {
+          setPicked((current) => ({ ...current, [accountId]: true }));
+          setNote('تم تأكيد الاختيار في Google. اضغط استيراد.');
+          return;
+        }
+      } catch {
+        return;
+      }
     }
   }
 
@@ -371,7 +389,7 @@ function GooglePhotosPanel() {
                   <button className="secondary" onClick={() => void startPicker(account.id)} disabled={busy === `picker:${account.id}`}>
                     {busy === `picker:${account.id}` ? 'جارٍ الفتح...' : 'اختيار صور'}
                   </button>
-                  <button className="secondary" onClick={() => void runImport(account.id)} disabled={!sessions[account.id] || busy === `import:${account.id}`}>
+                  <button className="secondary" onClick={() => void runImport(account.id)} disabled={!sessions[account.id] || busy === `import:${account.id}`} data-picked={picked[account.id] ? '1' : '0'}>
                     {busy === `import:${account.id}` ? 'جارٍ الاستيراد...' : 'استيراد'}
                   </button>
                   <button className="secondary" onClick={() => void revoke(account.id)} aria-label="إلغاء الربط"><Trash2 size={15} /></button>

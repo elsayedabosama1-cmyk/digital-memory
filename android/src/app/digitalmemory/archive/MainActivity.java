@@ -45,9 +45,11 @@ public class MainActivity extends Activity {
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
-        cookies.setAcceptThirdPartyCookies(new WebView(this), false);
 
         webView = new WebView(this);
+        // Google's Photos picker needs its own cross-site cookies to confirm a selection;
+        // the previous call set this on a throwaway WebView, so the real one kept the default.
+        cookies.setAcceptThirdPartyCookies(webView, true);
         webView.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         webView.setBackgroundColor(0xFF0B1220);

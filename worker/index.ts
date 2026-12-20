@@ -37,7 +37,7 @@ import {
   uploadAttachment,
 } from './routes/files';
 import { askHandler, searchHandler } from './routes/search';
-import { googleAccounts, googleCallback, googleConnect, googleImport, googlePicker, googleRevoke, googleRun, googleRuns } from './routes/google';
+import { googleAccounts, googleCallback, googleConnect, googleImport, googlePicker, googlePickerState, googleRevoke, googleRun, googleRuns } from './routes/google';
 import {
   auditHandler,
   categoriesHandler,
@@ -73,6 +73,7 @@ const routes: Route[] = [
   { method: 'GET', pattern: /^\/api\/google\/callback$/, handler: googleCallback, public: true },
   { method: 'DELETE', pattern: /^\/api\/google\/accounts\/(?<id>[^/]+)$/, handler: googleRevoke },
   { method: 'POST', pattern: /^\/api\/google\/accounts\/(?<id>[^/]+)\/picker$/, handler: googlePicker },
+  { method: 'GET', pattern: /^\/api\/google\/accounts\/(?<id>[^/]+)\/picker\/(?<sessionId>[^/]+)$/, handler: googlePickerState },
   { method: 'POST', pattern: /^\/api\/google\/accounts\/(?<id>[^/]+)\/import$/, handler: googleImport },
   { method: 'GET', pattern: /^\/api\/google\/accounts\/(?<id>[^/]+)\/runs$/, handler: googleRuns },
   { method: 'GET', pattern: /^\/api\/google\/runs\/(?<id>[^/]+)$/, handler: googleRun },
