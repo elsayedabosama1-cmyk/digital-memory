@@ -1,0 +1,2 @@
+export type MemoryType='note'|'link'|'audio'|'document';
+export type Memory={id:string;title:string;content:string;type:MemoryType;category:string;tags:string[];source?:string;createdAt:string;updatedAt:string;archived:boolean;transcript?:string};
