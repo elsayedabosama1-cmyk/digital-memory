@@ -3,6 +3,8 @@ import { HttpError, json } from '../lib/http';
 import { requireSession } from '../auth';
 import { audit } from '../lib/audit';
 import { createPickerSession, pickerSessionState, runImportSync, startImportRun } from '../google/import';
+import type { ImportMode } from '../google/import';
+import { dedupeReport, groupsCsv, rebuildGroups } from '../dedupe';
 import {
   accountAccessToken,
   consumeAuthState,
@@ -108,19 +110,20 @@ export async function googlePicker(ctx: Ctx): Promise<Response> {
 
 export async function googleImport(ctx: Ctx): Promise<Response> {
   const session = requireSession(ctx.session);
-  const body = (await ctx.req.json().catch(() => ({}))) as { sessionId?: string };
+  const body = (await ctx.req.json().catch(() => ({}))) as { sessionId?: string; mode?: string };
   const sessionId = String(body.sessionId ?? '').trim();
+  const mode: ImportMode = body.mode === 'dedupe' ? 'dedupe' : 'archive';
   if (!sessionId) throw new HttpError(400, 'جلسة الاختيار مطلوبة', 'missing_session');
   const token = await accountAccessToken(ctx.env, ctx.params.id, session.userId);
   const state = await pickerSessionState(ctx.env, token, sessionId);
   if (!state.ready) throw new HttpError(409, 'لم يتم اختيار أي ملف بعد في صفحة Google', 'picker_not_ready');
   const wait = ctx.url.searchParams.get('wait') === '1';
   if (wait) {
-    const result = await runImportSync(ctx.env, session.userId, ctx.params.id, sessionId);
+    const result = await runImportSync(ctx.env, session.userId, ctx.params.id, sessionId, mode);
     await audit(ctx.env, session.userId, 'google.import_finished', 'google_import_run', result.runId, { ...result.summary });
     return json({ runId: result.runId, summary: result.summary, status: 'done' });
   }
-  const runId = await startImportRun(ctx.env, session.userId, ctx.params.id, sessionId);
+  const runId = await startImportRun(ctx.env, session.userId, ctx.params.id, sessionId, mode);
   await audit(ctx.env, session.userId, 'google.import_started', 'google_import_run', runId, {});
   return json({ runId, status: 'running' }, { status: 202 });
 }
@@ -153,4 +156,29 @@ export async function googleRun(ctx: Ctx): Promise<Response> {
     .first<Record<string, unknown>>();
   if (!row) throw new HttpError(404, 'عملية الاستيراد غير موجودة', 'not_found');
   return json({ run: row });
+}
+
+export async function dedupeRebuild(ctx: Ctx): Promise<Response> {
+  const session = requireSession(ctx.session);
+  const result = await rebuildGroups(ctx.env, session.userId);
+  await audit(ctx.env, session.userId, 'dedupe.rebuilt', 'user', session.userId, { ...result });
+  return json(result);
+}
+
+export async function dedupeReportHandler(ctx: Ctx): Promise<Response> {
+  const session = requireSession(ctx.session);
+  return json(await dedupeReport(ctx.env, session.userId));
+}
+
+export async function dedupeCsvHandler(ctx: Ctx): Promise<Response> {
+  const session = requireSession(ctx.session);
+  const csv = await groupsCsv(ctx.env, session.userId);
+  return new Response(csv, {
+    headers: {
+      'content-type': 'text/csv; charset=utf-8',
+      'content-disposition': "attachment; filename*=UTF-8''duplicate-groups.csv",
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    },
+  });
 }

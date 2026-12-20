@@ -22,6 +22,10 @@ export const PNG_BYTES_TWELVE_B = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z1APAAUAiQGAO0l0WQAAAABJRU5ErkJggg==',
   'base64',
 );
+export const PNG_BYTES_DEDUPE_A = Buffer.from('RE0tREVEVVBFLUEAAQIDBAUGBwgJCgsMDQ4PEBESEw==', 'base64');
+export const PNG_BYTES_DEDUPE_B = Buffer.from('RE0tREVEVVBFLUIUFRYXGBkaGxwdHh8gISIjJCUmJw==', 'base64');
+export const PNG_BYTES_DEDUPE_C = Buffer.from('RE0tREVEVVBFLUMoKSorLC0uLzAxMjM0NTY3ODk6Ow==', 'base64');
+export const PNG_BYTES_DEDUPE_D = Buffer.from('RE0tREVEVVBFLUQ8PT4/QEFCQ0RFRkdISUpLTE1OTw==', 'base64');
 export const MP4_BYTES = Buffer.concat([
   Buffer.from([0, 0, 0, 0x18]),
   Buffer.from('ftypisom'),

@@ -139,6 +139,7 @@ interface RunRow {
   account_id: string;
   status: string;
   session_id: string | null;
+  mode: string;
   items_done: number;
   items_seen: number;
   items_imported: number;
@@ -149,25 +150,28 @@ interface RunRow {
 
 async function loadRun(env: Env, userId: string, runId: string): Promise<RunRow | null> {
   return env.DB.prepare(
-    `SELECT id, user_id, account_id, status, session_id, items_done, items_seen, items_imported, items_duplicate, items_failed, last_error
+    `SELECT id, user_id, account_id, status, session_id, mode, items_done, items_seen, items_imported, items_duplicate, items_failed, last_error
      FROM google_import_runs WHERE id = ? AND user_id = ?`,
   )
     .bind(runId, userId)
     .first<RunRow>();
 }
 
+export type ImportMode = 'archive' | 'dedupe';
+
 export async function startImportRun(
   env: Env,
   userId: string,
   accountId: string,
   sessionId: string,
+  mode: ImportMode = 'archive',
 ): Promise<string> {
   const runId = crypto.randomUUID();
   await env.DB.prepare(
-    `INSERT INTO google_import_runs (id, user_id, account_id, status, started_at, session_id)
-     VALUES (?, ?, ?, 'running', ?, ?)`,
+    `INSERT INTO google_import_runs (id, user_id, account_id, status, started_at, session_id, mode)
+     VALUES (?, ?, ?, 'running', ?, ?, ?)`,
   )
-    .bind(runId, userId, accountId, new Date().toISOString(), sessionId)
+    .bind(runId, userId, accountId, new Date().toISOString(), sessionId, mode)
     .run();
   await enqueueJob(env, userId, 'google_import', runId, `google_import:${runId}`);
   return runId;
@@ -226,6 +230,31 @@ export async function processImportBatch(
         if (existing) {
           await recordSource(env, userId, existing.id, run.account_id, item);
           summary.duplicate += 1;
+        } else if (run.mode === 'dedupe') {
+          // Dedupe mode keeps the fingerprint and the facts, never the bytes: cleaning
+          // duplicates does not need a second copy of the photo.
+          const now = new Date().toISOString();
+          const importedMediaId = crypto.randomUUID();
+          await env.DB.prepare(
+            `INSERT INTO imported_media (id, user_id, sha256, media_kind, mime, size, width, height, captured_at, metadata_json, created_at, dedupe_only)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+          )
+            .bind(
+              importedMediaId,
+              userId,
+              sha256,
+              file.mimeType?.startsWith('video') ? 'video' : 'image',
+              file.mimeType ?? 'application/octet-stream',
+              bytes.length,
+              file.mediaFileMetadata?.width ?? null,
+              file.mediaFileMetadata?.height ?? null,
+              item.createTime ?? null,
+              JSON.stringify({ type: item.type ?? null, createTime: item.createTime ?? null, ...(file.mediaFileMetadata ?? {}) }),
+              now,
+            )
+            .run();
+          await recordSource(env, userId, importedMediaId, run.account_id, item);
+          summary.imported += 1;
         } else {
           const filename = (file.filename ?? `${item.id}`).slice(0, 200);
           const sniffed = sniffFile(bytes, file.mimeType ?? '', filename);
@@ -318,8 +347,9 @@ export async function runImportSync(
   userId: string,
   accountId: string,
   sessionId: string,
+  mode: ImportMode = 'archive',
 ): Promise<{ runId: string; summary: ImportSummary }> {
-  const runId = await startImportRun(env, userId, accountId, sessionId);
+  const runId = await startImportRun(env, userId, accountId, sessionId, mode);
   let result = await processImportBatch(env, userId, runId);
   let guard = 0;
   while (!result.done && guard < 60) {

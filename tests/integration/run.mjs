@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { BASE, Client, ENROLL_CODE, d1, makePdf, makePng } from './helpers.mjs';
-import { FAKE_GOOGLE_BASE, MP4_BYTES, PNG_BYTES, PNG_BYTES_TWIN, PNG_BYTES_TWELVE_A, PNG_BYTES_TWELVE_B, startFakeGoogle } from './fake-google.mjs';
+import { FAKE_GOOGLE_BASE, MP4_BYTES, PNG_BYTES, PNG_BYTES_DEDUPE_A, PNG_BYTES_DEDUPE_B, PNG_BYTES_DEDUPE_C, PNG_BYTES_DEDUPE_D, PNG_BYTES_TWIN, PNG_BYTES_TWELVE_A, PNG_BYTES_TWELVE_B, startFakeGoogle } from './fake-google.mjs';
 
 let fakeGoogle = null;
 
@@ -51,6 +51,7 @@ async function drainAll(client, rounds = 6) {
 
 function resetDatabase() {
   const tables = [
+    'duplicate_group_items', 'duplicate_groups',
     'media_enrichment', 'media_sources', 'imported_media', 'google_import_runs', 'google_oauth_states', 'google_accounts',
     'transcripts', 'memory_chunks', 'entities', 'memory_relations', 'memory_tags', 'attachments',
     'processing_jobs', 'audit_events', 'memories', 'tags', 'categories', 'enroll_codes', 'sessions',
@@ -492,9 +493,9 @@ async function runTests() {
   async function pickerSession(accountId, items) {
     addItems(accountId, items);
     const created = await owner.post(`/api/google/accounts/${accountId}/picker`);
-    assertEqual(created.status, 200, 'picker session status');
+    assertEqual(created.status, 200, `picker session status ${JSON.stringify(created.body)}`);
     const session = fakeGoogle.state.sessions.get(created.body.id);
-    session.items = items.map((item) => ({ id: item.id, type: item.type, createTime: item.createTime, mimeType: item.mimeType, filename: item.filename }));
+    session.items = items.map((item) => ({ id: item.id, type: item.type, createTime: item.createTime, mimeType: item.mimeType, filename: item.filename, width: item.width, height: item.height }));
     return created.body.id;
   }
 
@@ -592,6 +593,101 @@ async function runTests() {
     assertEqual(stored, 2, 'background import did not store the files');
   });
 
+  await test('dedupe import keeps metadata only and labels the account', async () => {
+    const before = {
+      attachments: d1('SELECT count(*) AS c FROM attachments;')[0].results[0].c,
+      memories: d1('SELECT count(*) AS c FROM memories;')[0].results[0].c,
+    };
+    const sessionId = await pickerSession(bobAccountId, [
+      { id: 'dd-bob-1', type: 'PHOTO', createTime: '2024-08-01T09:00:00.000Z', mimeType: 'image/png', filename: 'dup-bob.png', bytes: PNG_BYTES_DEDUPE_A, width: 1200, height: 900 },
+    ]);
+    const run = await owner.post(`/api/google/accounts/${bobAccountId}/import?wait=1`, { sessionId, mode: 'dedupe' });
+    assertEqual(run.status, 200, `dedupe import status ${run.status}`);
+    assertEqual(run.body.summary.imported, 1, `dedupe item not recorded ${JSON.stringify(run.body)}`);
+    const after = {
+      attachments: d1('SELECT count(*) AS c FROM attachments;')[0].results[0].c,
+      memories: d1('SELECT count(*) AS c FROM memories;')[0].results[0].c,
+    };
+    assertEqual(after.attachments, before.attachments, 'dedupe import stored bytes');
+    assertEqual(after.memories, before.memories, 'dedupe import created a memory');
+    const row = d1("SELECT m.dedupe_only, m.size, m.width, m.height, m.captured_at, m.attachment_id, s.account_id, a.email FROM imported_media m JOIN media_sources s ON s.imported_media_id = m.id JOIN google_accounts a ON a.id = s.account_id WHERE s.source_id = 'dd-bob-1';")[0].results[0];
+    assertEqual(row.dedupe_only, 1, 'not marked dedupe only');
+    assertEqual(row.width, 1200, 'dimensions missing');
+    assertEqual(row.attachment_id, null, 'dedupe item points at a stored file');
+    assertEqual(row.email, 'bob@example.com', 'account not labelled');
+    assertEqual(row.captured_at, '2024-08-01T09:00:00.000Z', 'capture date missing');
+  });
+
+  await test('repeating a dedupe session does not count the same file twice', async () => {
+    const before = d1("SELECT count(*) AS c FROM imported_media WHERE dedupe_only = 1;")[0].results[0].c;
+    const sessionId = await pickerSession(bobAccountId, [
+      { id: 'dd-bob-1', type: 'PHOTO', createTime: '2024-08-01T09:00:00.000Z', mimeType: 'image/png', filename: 'dup-bob.png', bytes: PNG_BYTES_DEDUPE_A, width: 1200, height: 900 },
+    ]);
+    const run = await owner.post(`/api/google/accounts/${bobAccountId}/import?wait=1`, { sessionId, mode: 'dedupe' });
+    assertEqual(run.body.summary.imported, 0, 'repeated dedupe session imported again');
+    assertEqual(run.body.summary.duplicate, 1, 'repeated dedupe session not counted as duplicate');
+    const after = d1("SELECT count(*) AS c FROM imported_media WHERE dedupe_only = 1;")[0].results[0].c;
+    assertEqual(after, before, 'repeated dedupe session added a metadata row');
+  });
+
+  await test('the same bytes in two accounts form one exact group with one survivor', async () => {
+    const alice = await pickerSession(aliceAccountId, [
+      { id: 'dd-alice-1', type: 'PHOTO', createTime: '2024-08-02T09:00:00.000Z', mimeType: 'image/png', filename: 'dup-alice.png', bytes: PNG_BYTES_DEDUPE_B, width: 800, height: 600 },
+    ]);
+    const first = await owner.post(`/api/google/accounts/${aliceAccountId}/import?wait=1`, { sessionId: alice, mode: 'dedupe' });
+    assertEqual(first.body.summary.imported, 1, 'alice dedupe import');
+    const bob = await pickerSession(bobAccountId, [
+      { id: 'dd-bob-2', type: 'PHOTO', createTime: '2024-08-02T09:00:00.000Z', mimeType: 'image/png', filename: 'dup-bob-2.png', bytes: PNG_BYTES_DEDUPE_B, width: 800, height: 600 },
+    ]);
+    const second = await owner.post(`/api/google/accounts/${bobAccountId}/import?wait=1`, { sessionId: bob, mode: 'dedupe' });
+    assertEqual(second.body.summary.duplicate, 1, 'identical bytes in another account not recognised as the same file');
+    const rebuild = await owner.post('/api/dedupe/rebuild');
+    assertEqual(rebuild.status, 200, 'rebuild status');
+    const report = await owner.get('/api/dedupe/report');
+    const exact = report.body.groups.find((group) => group.kind === 'exact' && group.items.some((item) => item.filename === 'dup-alice.png'));
+    assert(exact, `exact group not created ${JSON.stringify(report.body.groups.map((g) => [g.kind, g.items.map((i) => i.filename)]))}`);
+    assertEqual(exact.item_count, 2, 'exact group item count');
+    const emails = exact.items.map((item) => item.account_email).sort().join(',');
+    assertEqual(emails, 'alice@example.com,bob@example.com', 'both accounts not in the group');
+    const survivors = exact.items.filter((item) => item.is_survivor === 1);
+    assertEqual(survivors.length, 1, 'exact group must keep exactly one copy');
+    assertEqual(survivors[0].filename, 'dup-alice.png', 'exact survivor should be the first imported copy');
+    assertEqual(exact.reclaimable_bytes, exact.items[0].size, 'reclaimable bytes wrong for a two-account copy');
+  });
+
+  await test('a re-encoded copy groups by capture second and dimensions with lower confidence', async () => {
+    const a = await pickerSession(aliceAccountId, [
+      { id: 'dd-moment-a', type: 'PHOTO', createTime: '2024-09-01T10:00:00.000Z', mimeType: 'image/png', filename: 'moment-a.png', bytes: PNG_BYTES_DEDUPE_C, width: 1000, height: 1000 },
+    ]);
+    await owner.post(`/api/google/accounts/${aliceAccountId}/import?wait=1`, { sessionId: a, mode: 'dedupe' });
+    const b = await pickerSession(bobAccountId, [
+      { id: 'dd-moment-b', type: 'PHOTO', createTime: '2024-09-01T10:00:00.000Z', mimeType: 'image/png', filename: 'moment-b.png', bytes: PNG_BYTES_DEDUPE_D, width: 1020, height: 1020 },
+    ]);
+    await owner.post(`/api/google/accounts/${bobAccountId}/import?wait=1`, { sessionId: b, mode: 'dedupe' });
+    await owner.post('/api/dedupe/rebuild');
+    const report = await owner.get('/api/dedupe/report');
+    const moment = report.body.groups.find((group) => group.kind === 'same_time_dimensions' && group.items.some((item) => item.filename === 'moment-a.png'));
+    assert(moment, `prefilter group not created ${JSON.stringify(report.body.groups.map((g) => [g.kind, g.items.map((i) => i.filename)]))}`);
+    assert(moment.confidence < 1, 'prefilter group claims certainty');
+    const survivor = moment.items.find((item) => item.is_survivor === 1);
+    assertEqual(survivor.filename, 'moment-b.png', 'survivor rule did not pick the highest resolution');
+    assert(moment.survivor_reason, 'survivor reason missing');
+  });
+
+  await test('dedupe report totals and CSV export are consistent', async () => {
+    const report = await owner.get('/api/dedupe/report');
+    assert(report.body.totals.items > 0, 'no items in report');
+    assert(report.body.accounts.length >= 2, 'accounts not separated');
+    const csv = await owner.get('/api/dedupe/groups.csv');
+    assertEqual(csv.status, 200, 'csv status');
+    const text = new TextDecoder().decode(csv.body instanceof Uint8Array ? csv.body : new Uint8Array());
+    assert(text.startsWith('group_id,kind,confidence'), 'csv header missing');
+    const lines = text.trim().split('\n');
+    assert(lines.length > 1, 'csv has no rows');
+    const keepRows = lines.filter((line) => line.includes(',keep,'));
+    assert(keepRows.length >= 1, 'csv has no survivor rows');
+  });
+
   await test('imported files stay downloadable after the google account is revoked', async () => {
     const revoke = await owner.del(`/api/google/accounts/${aliceAccountId}`);
     assertEqual(revoke.status, 200, 'revoke status');
@@ -604,6 +700,7 @@ async function runTests() {
     const alice = accounts.body.accounts.find((account) => account.id === aliceAccountId);
     assertEqual(alice.status, 'revoked', 'revoked status not exposed');
   });
+
 
   await test('wipe removes all memories and files', async () => {
     const response = await owner.post('/api/account/wipe', { confirm: 'حذف كل البيانات' });

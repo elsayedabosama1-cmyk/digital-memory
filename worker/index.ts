@@ -37,7 +37,7 @@ import {
   uploadAttachment,
 } from './routes/files';
 import { askHandler, searchHandler } from './routes/search';
-import { googleAccounts, googleCallback, googleConnect, googleImport, googlePicker, googlePickerState, googleRevoke, googleRun, googleRuns } from './routes/google';
+import { dedupeCsvHandler, dedupeRebuild, dedupeReportHandler, googleAccounts, googleCallback, googleConnect, googleImport, googlePicker, googlePickerState, googleRevoke, googleRun, googleRuns } from './routes/google';
 import {
   auditHandler,
   categoriesHandler,
@@ -77,6 +77,9 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/google\/accounts\/(?<id>[^/]+)\/import$/, handler: googleImport },
   { method: 'GET', pattern: /^\/api\/google\/accounts\/(?<id>[^/]+)\/runs$/, handler: googleRuns },
   { method: 'GET', pattern: /^\/api\/google\/runs\/(?<id>[^/]+)$/, handler: googleRun },
+  { method: 'POST', pattern: /^\/api\/dedupe\/rebuild$/, handler: dedupeRebuild },
+  { method: 'GET', pattern: /^\/api\/dedupe\/report$/, handler: dedupeReportHandler },
+  { method: 'GET', pattern: /^\/api\/dedupe\/groups\.csv$/, handler: dedupeCsvHandler },
   { method: 'POST', pattern: /^\/api\/devices\/invites$/, handler: createInviteHandler },
   { method: 'DELETE', pattern: /^\/api\/devices\/(?<id>[^/]+)$/, handler: revokeDeviceHandler },
   { method: 'GET', pattern: /^\/api\/memories$/, handler: listMemories },

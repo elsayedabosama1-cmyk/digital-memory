@@ -382,3 +382,10 @@ label { display: block; font-size: 11px; color: var(--dim); margin: 12px 0 5px; 
 .date-preview { display: block; font-size: 11px; color: var(--mute); margin-top: 5px; }
 .type-icon.video { background: #3a2f4d; color: #c9a6ff; }
 .recorder-sheet { border: 1px solid var(--border-strong); border-radius: 12px; padding: 14px; margin-bottom: 14px; background: var(--panel-2); }
+
+/* Duplicate report: a table of accounts and one row per copy. */
+.dedupe-table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 6px 0 14px; }
+.dedupe-table th { text-align: start; color: var(--dim); font-weight: 500; font-size: 11px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.dedupe-table td { padding: 7px 8px; border-bottom: 1px solid var(--border); }
+.dedupe-item { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 5px 0; border-top: 1px dashed var(--border); font-size: 12px; }
+.dedupe-item .pill { flex: 0 0 auto; }
