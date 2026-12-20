@@ -83,10 +83,17 @@ export function MemoryEditor({
   const [draft, setDraft] = useState<Draft>(memory ? toDraft(memory) : emptyDraft());
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [createdMemory, setCreatedMemory] = useState<Memory | null>(null);
 
   async function save() {
     setBusy(true);
     setError('');
+    if (selectedFiles.some((file) => file.size > 25 * 1024 * 1024)) {
+      setError('حجم كل ملف يجب ألا يتجاوز 25 ميجابايت');
+      setBusy(false);
+      return;
+    }
     const payload = {
       title: draft.title,
       content: draft.content,
@@ -102,7 +109,24 @@ export function MemoryEditor({
     try {
       const result = memory
         ? await api.patch<{ memory: Memory }>(`/api/memories/${memory.id}`, payload)
-        : await api.post<{ memory: Memory }>('/api/memories', payload);
+        : createdMemory
+          ? { memory: createdMemory }
+          : await api.post<{ memory: Memory }>('/api/memories', payload);
+      if (!memory && !createdMemory) setCreatedMemory(result.memory);
+      const pending: File[] = [];
+      for (const file of selectedFiles) {
+        try {
+          await api.upload(`/api/memories/${result.memory.id}/attachments`, file);
+        } catch (uploadError) {
+          pending.push(file);
+          if (!error) setError(uploadError instanceof ApiError ? `تعذر رفع ${file.name}: ${uploadError.message}` : `تعذر رفع الملف: ${file.name}`);
+        }
+      }
+      setSelectedFiles(pending);
+      if (pending.length > 0) {
+        setError(`تم حفظ الذكرى، لكن تعذر رفع ${pending.length} ملف. اضغط «إعادة المحاولة» لإكمال الرفع.`);
+        return;
+      }
       onSaved(result.memory);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'تعذر الحفظ');
@@ -133,7 +157,7 @@ export function MemoryEditor({
       <div className="two-fields">
         <div>
           <label htmlFor="memory-date">تاريخ الواقعة</label>
-          <input id="memory-date" className="field" type="date" value={draft.occurredAt} onChange={(event) => setDraft({ ...draft, occurredAt: event.target.value })} />
+          <input id="memory-date" className="field date-field" type="date" dir="ltr" lang="en" value={draft.occurredAt} onChange={(event) => setDraft({ ...draft, occurredAt: event.target.value })} />
         </div>
         <div>
           <label htmlFor="memory-tags">الوسوم (فاصلة)</label>
@@ -146,6 +170,17 @@ export function MemoryEditor({
           <input id="memory-url" className="field" dir="ltr" value={draft.sourceUrl} onChange={(event) => setDraft({ ...draft, sourceUrl: event.target.value })} placeholder="https://..." />
         </>
       )}
+      <label htmlFor="memory-files">إرفاق صور أو تسجيلات صوتية أو فيديوهات أو مستندات</label>
+      <input
+        id="memory-files"
+        className="field file-picker"
+        type="file"
+        multiple
+        accept="image/*,audio/*,video/*,application/pdf,text/plain,.doc,.docx,.xls,.xlsx,.ppt,.pptx"
+        onChange={(event) => setSelectedFiles(Array.from(event.currentTarget.files ?? []))}
+      />
+      <p className="muted">يمكن اختيار أكثر من ملف. الحد الأقصى 25 ميجابايت لكل ملف.</p>
+      {selectedFiles.length > 0 && <ul className="selected-files">{selectedFiles.map((file) => <li key={`${file.name}-${file.size}-${file.lastModified}`}>{file.name} · {formatBytes(file.size)}</li>)}</ul>}
       <div className="checks">
         <label className="check"><input type="checkbox" checked={draft.pinned} onChange={(event) => setDraft({ ...draft, pinned: event.target.checked })} /> تثبيت</label>
         <label className="check"><input type="checkbox" checked={draft.favorite} onChange={(event) => setDraft({ ...draft, favorite: event.target.checked })} /> مفضلة</label>
@@ -153,7 +188,7 @@ export function MemoryEditor({
       {error && <div className="form-error" role="alert">{error}</div>}
       <div className="dialog-actions">
         <button className="secondary" onClick={onClose}>إلغاء</button>
-        <button className="primary" onClick={save} disabled={busy}><Check size={17} /> {busy ? 'جارٍ الحفظ...' : 'حفظ'}</button>
+        <button className="primary" onClick={save} disabled={busy}><Check size={17} /> {busy ? 'جارٍ الحفظ والرفع...' : createdMemory && selectedFiles.length ? 'إعادة محاولة الرفع' : 'حفظ'}</button>
       </div>
     </Modal>
   );
