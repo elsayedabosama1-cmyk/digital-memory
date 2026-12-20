@@ -17,9 +17,13 @@ database_name = "digital-memory-db"
 database_id = "91b01c3a-4f9e-4ac1-95cb-93fec12dc13a"
 migrations_dir = "migrations"
 
-[[r2_buckets]]
-binding = "FILES"
-bucket_name = "digital-memory-files"
+# R2 is not activated on this account yet (billing step). File bytes are stored
+# privately in D1 through the same FileStore interface. To switch:
+#   1. Activate R2 in the Cloudflare dashboard.
+#   2. Uncomment the block below and deploy. No code change is required.
+# [[r2_buckets]]
+# binding = "FILES"
+# bucket_name = "digital-memory-files"
 
 [ai]
 binding = "AI"
@@ -45,9 +49,9 @@ database_name = "digital-memory-db-staging"
 database_id = "00000000-0000-0000-0000-000000000000"
 migrations_dir = "migrations"
 
-[[env.staging.r2_buckets]]
-binding = "FILES"
-bucket_name = "digital-memory-files-staging"
+# [[env.staging.r2_buckets]]
+# binding = "FILES"
+# bucket_name = "digital-memory-files-staging"
 
 [env.staging.ai]
 binding = "AI"

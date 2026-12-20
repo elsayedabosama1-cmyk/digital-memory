@@ -72,8 +72,12 @@ async function memoryDetails(ctx: Ctx, userId: string, ids: string[]) {
   if (ids.length === 0) return new Map<string, Record<string, unknown>>();
   const placeholders = ids.map(() => '?').join(',');
   const { results } = await ctx.env.DB.prepare(
-    `SELECT id, title, kind, category, source_url, occurred_at, occurred_precision, created_at, summary, archived_at, deleted_at
-     FROM memories WHERE user_id = ? AND id IN (${placeholders})`,
+    `SELECT m.id, m.title, m.kind, m.category, m.source_url, m.occurred_at, m.occurred_precision, m.created_at,
+            m.summary, m.archived_at, m.deleted_at, substr(m.content, 1, 1500) AS content,
+            (SELECT substr(t.text, 1, 900) FROM transcripts t
+             JOIN attachments a ON a.id = t.attachment_id
+             WHERE a.memory_id = m.id AND t.status = 'done' LIMIT 1) AS transcript
+     FROM memories m WHERE m.user_id = ? AND m.id IN (${placeholders})`,
   )
     .bind(userId, ...ids)
     .all<Record<string, unknown>>();
@@ -169,7 +173,10 @@ export async function askHandler(ctx: Ctx): Promise<Response> {
       const occurred = memory.occurred_at ? `تاريخ الواقعة: ${String(memory.occurred_at).slice(0, 10)}` : '';
       const recorded = `تاريخ الحفظ: ${String(memory.created_at).slice(0, 10)}`;
       const source = memory.source_url ? `المصدر: ${String(memory.source_url)}` : '';
-      return `[${id}] ${String(memory.title)}\n${occurred} | ${recorded} ${source}\n${String(memory.summary ?? '')}`;
+      const body = String(memory.content ?? '').trim();
+      const transcript = String(memory.transcript ?? '').trim();
+      const summary = String(memory.summary ?? '').trim();
+      return `[${id}] ${String(memory.title)}\n${occurred} | ${recorded} ${source}\n${summary}\n${body}\n${transcript}`;
     })
     .filter(Boolean)
     .join('\n\n');
