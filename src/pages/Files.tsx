@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Download, FileAudio, FileText, HardDrive, Image as ImageIcon, RefreshCw, Trash2 } from 'lucide-react';
+import { Download, FileAudio, FileText, HardDrive, Image as ImageIcon, Mic, RefreshCw, Trash2 } from 'lucide-react';
 import { api, formatBytes, formatDateTime } from '../api';
 import type { FileRow } from '../types';
-import { Empty, Loading, Pill } from '../components/ui';
+import { Empty, Loading, Modal, Pill } from '../components/ui';
+import { Recorder } from '../components/Recorder';
 
 const TABS = [
   { key: '', label: 'الكل' },
@@ -17,6 +18,7 @@ export function FilesPage({ navigate, recordingsOnly = false }: { navigate: (pat
   const [totals, setTotals] = useState<{ count: number; bytes: number }>({ count: 0, bytes: 0 });
   const [driver, setDriver] = useState('');
   const [kind, setKind] = useState(recordingsOnly ? 'audio' : '');
+  const [recording, setRecording] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
@@ -54,7 +56,10 @@ export function FilesPage({ navigate, recordingsOnly = false }: { navigate: (pat
             {totals.count} ملف · {formatBytes(totals.bytes)} · التخزين: {driver === 'r2' ? 'R2 خاص' : 'D1 داخل الحساب'}
           </p>
         </div>
-        <button className="secondary" onClick={() => void process()}><RefreshCw size={15} /> معالجة المهام</button>
+        <div className="row-actions">
+          <button className="primary" onClick={() => setRecording(true)}><Mic size={15} /> تسجيل جديد</button>
+          <button className="secondary" onClick={() => void process()}><RefreshCw size={15} /> معالجة المهام</button>
+        </div>
       </header>
       {!recordingsOnly && (
         <div className="tabs">
@@ -68,6 +73,14 @@ export function FilesPage({ navigate, recordingsOnly = false }: { navigate: (pat
       {!files && !error && <Loading />}
       {files && files.length === 0 && (
         <Empty icon={<HardDrive size={26} />} title="لا ملفات هنا" hint="ارفع ملفًا من داخل أي ذكرى." />
+      )}
+      {recording && (
+        <Modal title="تسجيل صوتي جديد" subtitle="يُرفع ويُفرَّغ تلقائيًا" onClose={() => setRecording(false)}>
+          <Recorder
+            onSaved={(memory) => { setRecording(false); navigate(`/memories/${memory.id}`); }}
+            onClose={() => setRecording(false)}
+          />
+        </Modal>
       )}
       <div className="file-list">
         {(files ?? []).map((file) => (

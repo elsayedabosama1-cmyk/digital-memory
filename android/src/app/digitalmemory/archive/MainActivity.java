@@ -1,8 +1,10 @@
 package app.digitalmemory.archive;
 
+import android.Manifest;
 import android.app.Activity;
 import android.app.DownloadManager;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
@@ -31,9 +33,11 @@ public class MainActivity extends Activity {
 
     private static final String APP_URL = "https://digital-memory.elsayedabosama1.workers.dev/";
     private static final int FILE_CHOOSER_REQUEST = 4242;
+    private static final int MICROPHONE_REQUEST = 4343;
 
     private WebView webView;
     private ValueCallback<Uri[]> fileCallback;
+    private PermissionRequest pendingMicrophoneRequest;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -112,7 +116,25 @@ public class MainActivity extends Activity {
 
             @Override
             public void onPermissionRequest(PermissionRequest request) {
-                request.deny();
+                // In-app recording uses getUserMedia; grant only audio capture, and only
+                // after the Android runtime permission is actually held.
+                boolean wantsAudio = false;
+                for (String resource : request.getResources()) {
+                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) {
+                        wantsAudio = true;
+                        break;
+                    }
+                }
+                if (!wantsAudio) {
+                    request.deny();
+                    return;
+                }
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    request.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                    return;
+                }
+                pendingMicrophoneRequest = request;
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MICROPHONE_REQUEST);
             }
         });
 
@@ -145,6 +167,24 @@ public class MainActivity extends Activity {
 
         setContentView(webView);
         webView.loadUrl(APP_URL);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode == MICROPHONE_REQUEST) {
+            boolean granted = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+            PermissionRequest pending = pendingMicrophoneRequest;
+            pendingMicrophoneRequest = null;
+            if (pending != null) {
+                if (granted) {
+                    pending.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
+                } else {
+                    pending.deny();
+                }
+            }
+            return;
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
     }
 
     @Override

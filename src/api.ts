@@ -34,11 +34,37 @@ export const api = {
   post: <T>(path: string, body?: unknown) => request<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) }),
   patch: <T>(path: string, body: unknown) => request<T>(path, { method: 'PATCH', body: JSON.stringify(body) }),
   del: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
-  upload: <T>(path: string, file: File) => {
-    const form = new FormData();
-    form.append('file', file);
-    return request<T>(path, { method: 'POST', body: form });
-  },
+  upload: <T>(path: string, file: File, onProgress?: (percent: number) => void) =>
+    new Promise<T>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', path);
+      xhr.setRequestHeader('x-dm-client', '1');
+      xhr.withCredentials = true;
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && onProgress) onProgress(Math.round((event.loaded / event.total) * 100));
+      };
+      xhr.onload = () => {
+        let payload: unknown;
+        try {
+          payload = JSON.parse(xhr.responseText);
+        } catch {
+          payload = null;
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          onProgress?.(100);
+          resolve(payload as T);
+          return;
+        }
+        const message = (payload as { error?: { message?: string } } | null)?.error?.message ?? 'تعذر رفع الملف';
+        const code = (payload as { error?: { code?: string } } | null)?.error?.code ?? 'error';
+        reject(new ApiError(xhr.status, message, code));
+      };
+      xhr.onerror = () => reject(new ApiError(0, 'انقطع الاتصال أثناء الرفع', 'network_error'));
+      xhr.ontimeout = () => reject(new ApiError(0, 'انتهت مهلة الرفع', 'timeout'));
+      const form = new FormData();
+      form.append('file', file);
+      xhr.send(form);
+    }),
 };
 
 export function formatBytes(bytes: number): string {
@@ -60,6 +86,15 @@ export function formatDateTime(value: string | null | undefined): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return '—';
   return date.toLocaleString('ar-EG', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+/** Occurrence dates are calendar days, not instants: read the stored day as written. */
+export function formatOccurredDate(value: string | null | undefined): string {
+  if (!value) return '—';
+  const day = value.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return formatDate(value);
+  const [year, month, date] = day.split('-').map(Number);
+  return new Date(year, month - 1, date).toLocaleDateString('ar-EG', { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
 export function formatClock(seconds: number | null): string {
