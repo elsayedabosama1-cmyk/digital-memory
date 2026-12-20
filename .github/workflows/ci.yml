@@ -39,13 +39,13 @@ jobs:
       - name: Unit tests
         run: npm run test:unit
 
+      - name: Production build
+        run: npm run build
+
       - name: Integration tests (local D1 + worker)
         run: npm run test:integration
         env:
           CI: true
-
-      - name: Production build
-        run: npm run build
 
       - name: Fail on committed secrets
         run: |

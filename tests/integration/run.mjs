@@ -25,7 +25,7 @@ function assertEqual(actual, expected, message) {
   if (actual !== expected) throw new Error(`${message} (expected ${expected}, got ${actual})`);
 }
 
-async function waitForServer(timeoutMs = 60000) {
+async function waitForServer(timeoutMs = 150000) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     try {
@@ -34,7 +34,8 @@ async function waitForServer(timeoutMs = 60000) {
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 700));
   }
-  throw new Error('server did not start');
+  const log = fs.existsSync('/tmp/wrangler-dev.log') ? fs.readFileSync('/tmp/wrangler-dev.log', 'utf8').split('\n').slice(-25).join('\n') : '';
+  throw new Error(`server did not start\n${log}`);
 }
 
 function resetDatabase() {
@@ -54,6 +55,10 @@ async function main() {
     child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error('migration failed'))));
   });
   resetDatabase();
+
+  // wrangler requires the assets directory to exist even when serving only the API
+  fs.mkdirSync('dist', { recursive: true });
+  if (!fs.existsSync('dist/index.html')) fs.writeFileSync('dist/index.html', '<!doctype html><title>Digital Memory</title>');
 
   console.log('starting wrangler dev...');
   const server = spawn('npx', ['wrangler', 'dev', '--local', '--port', '8787', '--ip', '127.0.0.1'], {
