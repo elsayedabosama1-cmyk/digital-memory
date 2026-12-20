@@ -119,6 +119,8 @@ export function SettingsPage({ onLogout, theme, onTheme }: { onLogout: () => voi
       {error && <div className="panel error-panel">{error}</div>}
       {notice && <div className="notice">{notice}</div>}
 
+      <GooglePhotosPanel />
+
       <div className="panel">
         <div className="panel-head">
           <h2><Laptop size={16} /> الأجهزة والتسجيل</h2>
@@ -216,6 +218,158 @@ export function SettingsPage({ onLogout, theme, onTheme }: { onLogout: () => voi
           ))}
         </ul>
       </div>
+    </div>
+  );
+}
+
+interface GoogleAccount {
+  id: string;
+  email: string;
+  name: string | null;
+  status: string;
+  lastError: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+const GOOGLE_RESULTS: Record<string, string> = {
+  connected: 'تم ربط حساب Google.',
+  denied: 'لم توافق على الوصول، لم يتم ربط أي حساب.',
+  invalid_state: 'انتهت صلاحية طلب الربط. ابدأ من جديد.',
+  missing_code: 'لم يصل رمز التفويض من Google. ابدأ من جديد.',
+  google_not_configured: 'ربط Google غير مهيأ على الخادم.',
+  google_exchange_failed: 'تعذر إتمام الربط مع Google.',
+  google_userinfo_failed: 'تعذر قراءة حساب Google.',
+  exchange_failed: 'تعذر إتمام الربط مع Google.',
+};
+
+function GooglePhotosPanel() {
+  const [configured, setConfigured] = useState(true);
+  const [accounts, setAccounts] = useState<GoogleAccount[]>([]);
+  const [sessions, setSessions] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState('');
+  const [note, setNote] = useState('');
+  const [error, setError] = useState('');
+
+  async function load() {
+    try {
+      const data = await api.get<{ configured: boolean; accounts: GoogleAccount[] }>('/api/google/accounts');
+      setConfigured(data.configured);
+      setAccounts(data.accounts);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'تعذر تحميل حسابات Google');
+    }
+  }
+
+  useEffect(() => {
+    void load();
+    const query = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
+    const result = new URLSearchParams(query).get('google');
+    if (result) setNote(GOOGLE_RESULTS[result] ?? 'انتهت عملية الربط.');
+  }, []);
+
+  async function connect() {
+    setBusy('connect');
+    setError('');
+    try {
+      const { url } = await api.post<{ url: string }>('/api/google/connect');
+      window.location.assign(url);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'تعذر بدء الربط');
+      setBusy('');
+    }
+  }
+
+  async function startPicker(accountId: string) {
+    setBusy(`picker:${accountId}`);
+    setError('');
+    try {
+      const created = await api.post<{ id: string; pickerUri: string }>(`/api/google/accounts/${accountId}/picker`);
+      setSessions((current) => ({ ...current, [accountId]: created.id }));
+      if (created.pickerUri) window.open(created.pickerUri, '_blank', 'noopener');
+      setNote('اختر الصور والفيديو في صفحة Google، ثم اضغط استيراد.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'تعذر بدء الاختيار');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function runImport(accountId: string) {
+    const sessionId = sessions[accountId];
+    if (!sessionId) {
+      setError('ابدأ الاختيار في Google أولًا.');
+      return;
+    }
+    setBusy(`import:${accountId}`);
+    setError('');
+    try {
+      const result = await api.post<{ runId: string; summary: { seen: number; imported: number; duplicate: number; failed: number } }>(
+        `/api/google/accounts/${accountId}/import`,
+        { sessionId },
+      );
+      const summary = result.summary;
+      setNote(`انتهى الاستيراد: ${summary.imported} جديد، ${summary.duplicate} مكرر، ${summary.failed} فشل، من ${summary.seen}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'تعذر الاستيراد');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function revoke(accountId: string) {
+    if (!window.confirm('إلغاء ربط هذا الحساب؟ الملفات المستوردة تبقى كما هي.')) return;
+    setBusy(`revoke:${accountId}`);
+    try {
+      await api.del(`/api/google/accounts/${accountId}`);
+      setNote('تم إلغاء الربط. الملفات المستوردة لم تُمس.');
+      await load();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'تعذر إلغاء الربط');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  return (
+    <div className="panel">
+      <div className="panel-head">
+        <h2><HardDriveDownload size={16} /> Google Photos</h2>
+        <button className="primary" onClick={() => void connect()} disabled={!configured || busy === 'connect'}>
+          <Plus size={15} /> {busy === 'connect' ? 'جارٍ التحويل...' : 'ربط حساب Google'}
+        </button>
+      </div>
+      <p className="muted">الاستيراد يستخدم واجهة Google الرسمية، وينزل الملف الأصلي ويحفظه كمرفق على ذكرى. لا تُحفظ نسخة على خوادم وسيطة.</p>
+      {!configured && <p className="muted">الربط غير مهيأ على الخادم بعد.</p>}
+      {error && <div className="form-error" role="alert">{error}</div>}
+      {note && <div className="notice">{note}</div>}
+      {accounts.length === 0 && <p className="muted">لا يوجد حساب Google مرتبط.</p>}
+      {accounts.map((account) => (
+        <div className="attachment" key={account.id}>
+          <div className="attachment-head">
+            <span className="type-icon document">G</span>
+            <div>
+              <b dir="ltr">{account.email}</b>
+              <small>{account.status === 'revoked' ? 'ملغي' : account.status === 'error' ? 'خطأ' : 'مرتبط'} · آخر استخدام: {account.lastUsedAt ? formatDateTime(account.lastUsedAt) : 'لم يُستخدم'}</small>
+            </div>
+            <div className="row-actions">
+              {account.status !== 'revoked' && (
+                <>
+                  <button className="secondary" onClick={() => void startPicker(account.id)} disabled={busy === `picker:${account.id}`}>
+                    {busy === `picker:${account.id}` ? 'جارٍ الفتح...' : 'اختيار صور'}
+                  </button>
+                  <button className="secondary" onClick={() => void runImport(account.id)} disabled={!sessions[account.id] || busy === `import:${account.id}`}>
+                    {busy === `import:${account.id}` ? 'جارٍ الاستيراد...' : 'استيراد'}
+                  </button>
+                  <button className="secondary" onClick={() => void revoke(account.id)} aria-label="إلغاء الربط"><Trash2 size={15} /></button>
+                </>
+              )}
+            </div>
+          </div>
+          {account.lastError && <small className="muted">{account.lastError}</small>}
+        </div>
+      ))}
     </div>
   );
 }

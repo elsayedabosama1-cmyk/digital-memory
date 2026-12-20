@@ -1,0 +1,15 @@
+import { chromium } from 'playwright';
+const BASE = 'https://digital-memory-staging.elsayedabosama1.workers.dev';
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ locale: 'ar-EG', viewport: { width: 390, height: 844 }, storageState: '/tmp/dm-state.json' });
+const page = await ctx.newPage();
+await page.goto(`${BASE}/#/settings`, { waitUntil: 'domcontentloaded' });
+const ready = await page.waitForSelector('.app', { timeout: 15000 }).then(() => true).catch(() => false);
+if (!ready) throw new Error('locked');
+await page.waitForTimeout(2500);
+const heading = await page.getByText('Google Photos').first().count();
+const panelText = await page.locator('.panel', { hasText: 'Google Photos' }).innerText().catch(() => 'missing');
+await page.locator('.panel', { hasText: 'Google Photos' }).scrollIntoViewIfNeeded();
+await page.screenshot({ path: '/downloads/settings-google.png' });
+console.log(JSON.stringify({ heading, panel: panelText.replace(/\s+/g, ' ').slice(0, 300) }, null, 2));
+await browser.close();
