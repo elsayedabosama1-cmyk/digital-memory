@@ -2,7 +2,7 @@ import type { Ctx } from '../env';
 import { HttpError, json } from '../lib/http';
 import { requireSession } from '../auth';
 import { audit } from '../lib/audit';
-import { createPickerSession, pickerSessionState, runImport } from '../google/import';
+import { createPickerSession, pickerSessionState, runImportSync, startImportRun } from '../google/import';
 import {
   accountAccessToken,
   consumeAuthState,
@@ -112,9 +112,15 @@ export async function googleImport(ctx: Ctx): Promise<Response> {
   const token = await accountAccessToken(ctx.env, ctx.params.id, session.userId);
   const state = await pickerSessionState(ctx.env, token, sessionId);
   if (!state.ready) throw new HttpError(409, 'لم يتم اختيار أي ملف بعد في صفحة Google', 'picker_not_ready');
-  const result = await runImport(ctx.env, session.userId, ctx.params.id, token, sessionId);
-  await audit(ctx.env, session.userId, 'google.import_finished', 'google_import_run', result.runId, { ...result.summary });
-  return json({ runId: result.runId, summary: result.summary });
+  const wait = ctx.url.searchParams.get('wait') === '1';
+  if (wait) {
+    const result = await runImportSync(ctx.env, session.userId, ctx.params.id, sessionId);
+    await audit(ctx.env, session.userId, 'google.import_finished', 'google_import_run', result.runId, { ...result.summary });
+    return json({ runId: result.runId, summary: result.summary, status: 'done' });
+  }
+  const runId = await startImportRun(ctx.env, session.userId, ctx.params.id, sessionId);
+  await audit(ctx.env, session.userId, 'google.import_started', 'google_import_run', runId, {});
+  return json({ runId, status: 'running' }, { status: 202 });
 }
 
 export async function googleRuns(ctx: Ctx): Promise<Response> {

@@ -304,12 +304,20 @@ function GooglePhotosPanel() {
     setBusy(`import:${accountId}`);
     setError('');
     try {
-      const result = await api.post<{ runId: string; summary: { seen: number; imported: number; duplicate: number; failed: number } }>(
-        `/api/google/accounts/${accountId}/import`,
-        { sessionId },
-      );
-      const summary = result.summary;
-      setNote(`انتهى الاستيراد: ${summary.imported} جديد، ${summary.duplicate} مكرر، ${summary.failed} فشل، من ${summary.seen}.`);
+      const started = await api.post<{ runId: string }>(`/api/google/accounts/${accountId}/import`, { sessionId });
+      setNote('جارٍ الاستيراد...');
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        const data = await api.get<{ run: { status: string; items_seen: number; items_imported: number; items_duplicate: number; items_failed: number; last_error: string | null } }>(
+          `/api/google/runs/${started.runId}`,
+        );
+        const run = data.run;
+        setNote(`الاستيراد: ${run.items_imported} جديد، ${run.items_duplicate} مكرر، ${run.items_failed} فشل، من ${run.items_seen}.`);
+        if (run.status !== 'running') {
+          setNote(`انتهى الاستيراد: ${run.items_imported} جديد، ${run.items_duplicate} مكرر، ${run.items_failed} فشل، من ${run.items_seen}.${run.last_error ? ` آخر خطأ: ${run.last_error}` : ''}`);
+          break;
+        }
+      }
       await load();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'تعذر الاستيراد');

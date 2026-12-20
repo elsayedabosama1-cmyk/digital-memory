@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { BASE, Client, ENROLL_CODE, d1, makePdf, makePng } from './helpers.mjs';
-import { FAKE_GOOGLE_BASE, MP4_BYTES, PNG_BYTES, PNG_BYTES_TWIN, startFakeGoogle } from './fake-google.mjs';
+import { FAKE_GOOGLE_BASE, MP4_BYTES, PNG_BYTES, PNG_BYTES_TWIN, PNG_BYTES_TWELVE_A, PNG_BYTES_TWELVE_B, startFakeGoogle } from './fake-google.mjs';
 
 let fakeGoogle = null;
 
@@ -505,7 +505,7 @@ async function runTests() {
       { id: 'gp-video-1', type: 'VIDEO', createTime: '2024-05-02T10:00:00.000Z', mimeType: 'video/mp4', filename: 'clip.mp4', bytes: MP4_BYTES },
     ]);
     importSessionId = sessionId;
-    const run = await owner.post(`/api/google/accounts/${aliceAccountId}/import`, { sessionId });
+    const run = await owner.post(`/api/google/accounts/${aliceAccountId}/import?wait=1`, { sessionId });
     assertEqual(run.status, 200, `import status ${run.status}`);
     assertEqual(run.body.summary.imported, 2, `imported ${JSON.stringify(run.body.summary)}`);
     const rows = d1("SELECT a.id, a.kind, a.size FROM attachments a JOIN memories m ON m.id = a.memory_id WHERE m.category = 'استيراد';");
@@ -521,7 +521,7 @@ async function runTests() {
     const before = d1("SELECT count(*) AS c FROM memories WHERE category = 'استيراد';")[0].results[0].c;
     const accounts = await owner.get('/api/google/accounts');
     const sessionId = importSessionId;
-    const run = await owner.post(`/api/google/accounts/${aliceAccountId}/import`, { sessionId });
+    const run = await owner.post(`/api/google/accounts/${aliceAccountId}/import?wait=1`, { sessionId });
     assertEqual(run.status, 200, 'second import status');
     assertEqual(run.body.summary.imported, 0, 'duplicate import created files');
     assert(run.body.summary.duplicate >= 2, `duplicate count ${run.body.summary.duplicate}`);
@@ -537,7 +537,7 @@ async function runTests() {
     const sessionId = await pickerSession(bobAccountId, [
       { id: 'gp-bob-photo', type: 'PHOTO', createTime: '2024-05-01T10:00:00.000Z', mimeType: 'image/png', filename: 'beach-copy.png', bytes: PNG_BYTES },
     ]);
-    const run = await owner.post(`/api/google/accounts/${bobAccountId}/import`, { sessionId });
+    const run = await owner.post(`/api/google/accounts/${bobAccountId}/import?wait=1`, { sessionId });
     assertEqual(run.status, 200, 'bob import status');
     assertEqual(run.body.summary.imported, 0, 'cross account duplicate was imported again');
     assertEqual(run.body.summary.duplicate, 1, 'cross account duplicate not counted');
@@ -551,7 +551,7 @@ async function runTests() {
     const sessionId = await pickerSession(aliceAccountId, [
       { id: 'gp-photo-1', type: 'PHOTO', createTime: '2024-05-01T10:00:00.000Z', mimeType: 'image/png', filename: 'beach.png', bytes: PNG_BYTES_TWIN },
     ]);
-    const run = await owner.post(`/api/google/accounts/${aliceAccountId}/import`, { sessionId });
+    const run = await owner.post(`/api/google/accounts/${aliceAccountId}/import?wait=1`, { sessionId });
     assertEqual(run.body.summary.imported, 0, 'same google item imported twice');
     assertEqual(run.body.summary.duplicate, 1, 'same google item not counted as duplicate');
   });
@@ -560,12 +560,35 @@ async function runTests() {
     const items = [{ id: 'gp-photo-retry', type: 'PHOTO', createTime: '2024-06-01T10:00:00.000Z', mimeType: 'image/png', filename: 'retry.png', bytes: PNG_BYTES_TWIN }];
     const sessionId = await pickerSession(aliceAccountId, items);
     fakeGoogle.state.failNextDownload.add('gp-photo-retry');
-    const first = await owner.post(`/api/google/accounts/${aliceAccountId}/import`, { sessionId });
+    const first = await owner.post(`/api/google/accounts/${aliceAccountId}/import?wait=1`, { sessionId });
     assertEqual(first.body.summary.failed, 1, 'failed download not reported');
     assertEqual(first.body.summary.imported, 0, 'failed item was imported anyway');
-    const second = await owner.post(`/api/google/accounts/${aliceAccountId}/import`, { sessionId });
+    const second = await owner.post(`/api/google/accounts/${aliceAccountId}/import?wait=1`, { sessionId });
     assertEqual(second.body.summary.imported, 1, 'retry did not import the item');
     assertEqual(second.body.summary.failed, 0, 'retry still failed');
+  });
+
+  await test('a large import runs in the background and reports progress', async () => {
+    const items = [
+      { id: 'gp-bg-1', type: 'PHOTO', createTime: '2024-07-01T10:00:00.000Z', mimeType: 'image/png', filename: 'bg1.png', bytes: PNG_BYTES_TWELVE_A },
+      { id: 'gp-bg-2', type: 'PHOTO', createTime: '2024-07-02T10:00:00.000Z', mimeType: 'image/png', filename: 'bg2.png', bytes: PNG_BYTES_TWELVE_B },
+    ];
+    const sessionId = await pickerSession(aliceAccountId, items);
+    const started = await owner.post(`/api/google/accounts/${aliceAccountId}/import`, { sessionId });
+    assertEqual(started.status, 202, 'background import status');
+    assert(started.body.runId, 'no run id returned');
+    let run = null;
+    for (let attempt = 0; attempt < 12; attempt += 1) {
+      await owner.post('/api/jobs/drain');
+      const current = await owner.get(`/api/google/runs/${started.body.runId}`);
+      run = current.body.run;
+      if (run.status !== 'running') break;
+    }
+    assertEqual(run.status, 'done', `run did not finish: ${run.status}`);
+    assertEqual(run.items_imported, 2, `background imported ${run.items_imported}`);
+    assertEqual(run.items_failed, 0, `background failures ${run.items_failed}`);
+    const stored = d1("SELECT count(*) AS c FROM attachments WHERE filename IN ('bg1.png','bg2.png');")[0].results[0].c;
+    assertEqual(stored, 2, 'background import did not store the files');
   });
 
   await test('imported files stay downloadable after the google account is revoked', async () => {

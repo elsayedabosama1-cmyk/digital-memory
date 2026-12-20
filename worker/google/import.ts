@@ -4,6 +4,7 @@ import { toHex } from '../lib/crypto';
 import { sniffFile } from '../lib/validate';
 import { fileStore } from '../lib/storage';
 import { enqueueJob } from '../jobs';
+import { accountAccessToken } from './oauth';
 
 const MAX_ITEMS_PER_RUN = 500;
 
@@ -123,54 +124,100 @@ export interface ImportSummary {
   lastError: string | null;
 }
 
-export async function runImport(
+const BATCH_SIZE = 12;
+
+interface RunRow {
+  id: string;
+  user_id: string;
+  account_id: string;
+  status: string;
+  session_id: string | null;
+  items_done: number;
+  items_seen: number;
+  items_imported: number;
+  items_duplicate: number;
+  items_failed: number;
+  last_error: string | null;
+}
+
+async function loadRun(env: Env, userId: string, runId: string): Promise<RunRow | null> {
+  return env.DB.prepare(
+    `SELECT id, user_id, account_id, status, session_id, items_done, items_seen, items_imported, items_duplicate, items_failed, last_error
+     FROM google_import_runs WHERE id = ? AND user_id = ?`,
+  )
+    .bind(runId, userId)
+    .first<RunRow>();
+}
+
+export async function startImportRun(
   env: Env,
   userId: string,
   accountId: string,
-  accessToken: string,
   sessionId: string,
-): Promise<{ runId: string; summary: ImportSummary }> {
+): Promise<string> {
   const runId = crypto.randomUUID();
-  const startedAt = new Date().toISOString();
   await env.DB.prepare(
-    `INSERT INTO google_import_runs (id, user_id, account_id, status, started_at) VALUES (?, ?, ?, 'running', ?)`,
+    `INSERT INTO google_import_runs (id, user_id, account_id, status, started_at, session_id)
+     VALUES (?, ?, ?, 'running', ?, ?)`,
   )
-    .bind(runId, userId, accountId, startedAt)
+    .bind(runId, userId, accountId, new Date().toISOString(), sessionId)
     .run();
-  const summary: ImportSummary = { seen: 0, imported: 0, duplicate: 0, failed: 0, lastError: null };
-  try {
-    const items = await listPickedItems(env, accessToken, sessionId);
-    for (const item of items) {
-      summary.seen += 1;
-      try {
-        const file = item.mediaFile ?? {};
-        if (!file.baseUrl) throw new HttpError(422, 'ملف بدون رابط تنزيل', 'google_item_invalid');
-        // Same provider item seen before: never download or store it twice, even if the
-        // bytes Google returns for it changed (a re-encoded photo is still the same photo).
-        const knownSource = await env.DB.prepare(
-          "SELECT imported_media_id FROM media_sources WHERE provider = 'google_photos' AND account_id = ? AND source_id = ?",
-        )
-          .bind(accountId, item.id)
-          .first<{ imported_media_id: string }>();
-        if (knownSource) {
-          summary.duplicate += 1;
-          await env.DB.prepare(
-            'UPDATE google_import_runs SET items_seen = ?, items_duplicate = ? WHERE id = ?',
-          )
-            .bind(summary.seen, summary.duplicate, runId)
-            .run();
-          continue;
-        }
+  await enqueueJob(env, userId, 'google_import', runId, `google_import:${runId}`);
+  return runId;
+}
+
+function summaryOf(run: RunRow): ImportSummary {
+  return {
+    seen: run.items_seen,
+    imported: run.items_imported,
+    duplicate: run.items_duplicate,
+    failed: run.items_failed,
+    lastError: run.last_error,
+  };
+}
+
+/**
+ * Processes the next slice of one import run. Bounded on purpose: a whole library
+ * would not fit in a single Worker request, so the job re-enqueues itself until the
+ * run is finished, and every file's progress is visible in the run row meanwhile.
+ */
+export async function processImportBatch(
+  env: Env,
+  userId: string,
+  runId: string,
+): Promise<{ done: boolean; summary: ImportSummary }> {
+  const run = await loadRun(env, userId, runId);
+  if (!run) throw new Error('import_run_not_found');
+  if (run.status !== 'running') return { done: true, summary: summaryOf(run) };
+  if (!run.session_id) throw new Error('import_session_missing');
+
+  const accessToken = await accountAccessToken(env, run.account_id, userId);
+  const items = await listPickedItems(env, accessToken, run.session_id);
+  const start = run.items_done;
+  const slice = items.slice(start, start + BATCH_SIZE);
+  const summary = summaryOf(run);
+
+  for (const item of slice) {
+    summary.seen += 1;
+    try {
+      const file = item.mediaFile ?? {};
+      if (!file.baseUrl) throw new HttpError(422, 'ملف بدون رابط تنزيل', 'google_item_invalid');
+      const knownSource = await env.DB.prepare(
+        "SELECT imported_media_id FROM media_sources WHERE provider = 'google_photos' AND account_id = ? AND source_id = ?",
+      )
+        .bind(run.account_id, item.id)
+        .first<{ imported_media_id: string }>();
+      if (knownSource) {
+        summary.duplicate += 1;
+      } else {
         const bytes = await downloadOriginal(accessToken, file.baseUrl);
         if (bytes.length === 0) throw new HttpError(422, 'ملف فارغ', 'empty_file');
         const sha256 = toHex(await crypto.subtle.digest('SHA-256', bytes));
-        const existing = await env.DB.prepare(
-          'SELECT id FROM imported_media WHERE user_id = ? AND sha256 = ?',
-        )
+        const existing = await env.DB.prepare('SELECT id FROM imported_media WHERE user_id = ? AND sha256 = ?')
           .bind(userId, sha256)
           .first<{ id: string }>();
         if (existing) {
-          await recordSource(env, userId, existing.id, accountId, item);
+          await recordSource(env, userId, existing.id, run.account_id, item);
           summary.duplicate += 1;
         } else {
           const filename = (file.filename ?? `${item.id}`).slice(0, 200);
@@ -220,29 +267,51 @@ export async function runImport(
           )
             .bind(importedMediaId, attachmentId, memoryId, now)
             .run();
-          await recordSource(env, userId, importedMediaId, accountId, item);
+          await recordSource(env, userId, importedMediaId, run.account_id, item);
           if (sniffed.kind === 'audio') await enqueueJob(env, userId, 'transcribe_attachment', attachmentId, `transcribe:${attachmentId}`);
           summary.imported += 1;
         }
-      } catch (err) {
-        summary.failed += 1;
-        summary.lastError = err instanceof Error ? err.message.slice(0, 300) : 'خطأ غير معروف';
       }
-      await env.DB.prepare(
-        'UPDATE google_import_runs SET items_seen = ?, items_imported = ?, items_duplicate = ?, items_failed = ?, last_error = ? WHERE id = ?',
-      )
-        .bind(summary.seen, summary.imported, summary.duplicate, summary.failed, summary.lastError, runId)
-        .run();
+    } catch (err) {
+      summary.failed += 1;
+      summary.lastError = err instanceof Error ? err.message.slice(0, 300) : 'خطأ غير معروف';
     }
-    await env.DB.prepare("UPDATE google_import_runs SET status = 'done', finished_at = ? WHERE id = ?")
-      .bind(new Date().toISOString(), runId)
-      .run();
-    return { runId, summary };
-  } catch (err) {
-    const message = err instanceof Error ? err.message.slice(0, 300) : 'خطأ غير معروف';
-    await env.DB.prepare("UPDATE google_import_runs SET status = 'failed', finished_at = ?, last_error = ? WHERE id = ?")
-      .bind(new Date().toISOString(), message, runId)
-      .run();
-    throw err;
   }
+
+  const done = start + slice.length >= items.length;
+  const itemsDone = start + slice.length;
+  await env.DB.prepare(
+    `UPDATE google_import_runs SET items_seen = ?, items_imported = ?, items_duplicate = ?, items_failed = ?,
+       last_error = ?, items_done = ?, status = ?, finished_at = ? WHERE id = ?`,
+  )
+    .bind(
+      summary.seen,
+      summary.imported,
+      summary.duplicate,
+      summary.failed,
+      summary.lastError,
+      itemsDone,
+      done ? 'done' : 'running',
+      done ? new Date().toISOString() : null,
+      runId,
+    )
+    .run();
+  if (!done) await enqueueJob(env, userId, 'google_import', runId, `google_import:${runId}:${itemsDone}`);
+  return { done, summary };
+}
+
+export async function runImportSync(
+  env: Env,
+  userId: string,
+  accountId: string,
+  sessionId: string,
+): Promise<{ runId: string; summary: ImportSummary }> {
+  const runId = await startImportRun(env, userId, accountId, sessionId);
+  let result = await processImportBatch(env, userId, runId);
+  let guard = 0;
+  while (!result.done && guard < 60) {
+    result = await processImportBatch(env, userId, runId);
+    guard += 1;
+  }
+  return { runId, summary: result.summary };
 }

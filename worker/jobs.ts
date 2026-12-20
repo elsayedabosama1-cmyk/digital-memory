@@ -4,7 +4,7 @@ import { fileStore } from './lib/storage';
 import { reindexMemory, buildMemoryText } from './indexing';
 import { extractText, getDocumentProxy } from 'unpdf';
 
-export type JobType = 'embed_memory' | 'extract_memory' | 'transcribe_attachment' | 'extract_document';
+export type JobType = 'embed_memory' | 'extract_memory' | 'transcribe_attachment' | 'extract_document' | 'google_import';
 
 export async function enqueueJob(
   env: Env,
@@ -156,6 +156,11 @@ export async function runJob(env: Env, type: string, userId: string, targetId: s
       return transcribeAttachment(env, userId, targetId);
     case 'extract_document':
       return extractDocument(env, userId, targetId);
+    case 'google_import': {
+      const { processImportBatch } = await import('./google/import');
+      await processImportBatch(env, userId, targetId);
+      return;
+    }
     default:
       throw new Error(`unknown_job_type:${type}`);
   }
