@@ -1,6 +1,5 @@
 import { chromium } from 'playwright';
 const BASE = 'https://digital-memory-staging.elsayedabosama1.workers.dev';
-const code = process.env.CODE;
 const browser = await chromium.launch();
 const out = [];
 for (const viewport of [{ width: 390, height: 844, tag: 'phone' }, { width: 1280, height: 900, tag: 'desktop' }]) {
