@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feature/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies (lockfile enforced)
+        run: npm ci --no-audit --no-fund
+
+      - name: Type check (app + worker)
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm run test:unit
+
+      - name: Production build
+        run: npm run build
+
+      - name: Integration tests (local D1 + worker)
+        run: npm run test:integration
+        env:
+          CI: true
+
+      - name: Fail on committed secrets
+        run: |
+          if grep -rInE "(SESSION_SECRET|ENROLL_CODE)=[A-Za-z0-9_-]{8,}" --include="*.ts" --include="*.tsx" --include="*.json" --include="*.toml" . | grep -v ".dev.vars" | grep -v "example"; then
+            echo "Potential secret committed"; exit 1;
+          fi

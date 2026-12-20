@@ -1,0 +1,2 @@
+SESSION_SECRET=change-me-to-a-random-32-byte-value
+ENROLL_CODE=change-me-enrollment-code
