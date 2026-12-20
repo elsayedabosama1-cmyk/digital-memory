@@ -476,6 +476,10 @@ export async function wipeHandler(ctx: Ctx): Promise<Response> {
   const store = fileStore(ctx.env);
   for (const row of attachments.results || []) await store.delete(row.r2_key);
   await ctx.env.DB.batch([
+    ctx.env.DB.prepare('DELETE FROM media_enrichment WHERE attachment_id IN (SELECT id FROM attachments WHERE user_id = ?)').bind(userId),
+    ctx.env.DB.prepare('DELETE FROM media_sources WHERE user_id = ?').bind(userId),
+    ctx.env.DB.prepare('DELETE FROM imported_media WHERE user_id = ?').bind(userId),
+    ctx.env.DB.prepare('DELETE FROM google_import_runs WHERE user_id = ?').bind(userId),
     ctx.env.DB.prepare('DELETE FROM transcripts WHERE user_id = ?').bind(userId),
     ctx.env.DB.prepare('DELETE FROM attachments WHERE user_id = ?').bind(userId),
     ctx.env.DB.prepare('DELETE FROM memory_chunks WHERE user_id = ?').bind(userId),

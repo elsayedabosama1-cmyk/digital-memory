@@ -9,6 +9,7 @@ await build({
     indexing: 'worker/indexing.ts',
     crypto: 'worker/lib/crypto.ts',
     http: 'worker/lib/http.ts',
+    'secure-token': 'worker/lib/secure-token.ts',
   },
   outdir: 'tests/.build',
   bundle: true,

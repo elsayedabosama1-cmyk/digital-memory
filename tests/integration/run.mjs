@@ -1,6 +1,9 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { BASE, Client, ENROLL_CODE, d1, makePdf, makePng } from './helpers.mjs';
+import { FAKE_GOOGLE_BASE, MP4_BYTES, PNG_BYTES, PNG_BYTES_TWIN, startFakeGoogle } from './fake-google.mjs';
+
+let fakeGoogle = null;
 
 const results = [];
 let failed = 0;
@@ -48,6 +51,7 @@ async function drainAll(client, rounds = 6) {
 
 function resetDatabase() {
   const tables = [
+    'media_enrichment', 'media_sources', 'imported_media', 'google_import_runs', 'google_oauth_states', 'google_accounts',
     'transcripts', 'memory_chunks', 'entities', 'memory_relations', 'memory_tags', 'attachments',
     'processing_jobs', 'audit_events', 'memories', 'tags', 'categories', 'enroll_codes', 'sessions',
     'devices', 'users', 'rate_limits', 'file_blobs', 'settings',
@@ -66,6 +70,7 @@ async function main() {
 
   // wrangler requires the assets directory to exist even when serving only the API
   fs.mkdirSync('dist', { recursive: true });
+  fakeGoogle = await startFakeGoogle();
   if (!fs.existsSync('dist/index.html')) fs.writeFileSync('dist/index.html', '<!doctype html><title>Digital Memory</title>');
 
   console.log('starting wrangler dev...');
@@ -73,6 +78,12 @@ async function main() {
     'wrangler', 'dev', '--local', '--port', '8787', '--ip', '127.0.0.1',
     '--var', 'SESSION_SECRET:integration-test-session-secret',
     '--var', `ENROLL_CODE:${ENROLL_CODE}`,
+    '--var', 'GOOGLE_CLIENT_ID:test-client-id',
+    '--var', 'GOOGLE_CLIENT_SECRET:test-client-secret',
+    '--var', `GOOGLE_API_BASE:${FAKE_GOOGLE_BASE}`,
+    '--var', `GOOGLE_AUTH_BASE:${FAKE_GOOGLE_BASE}`,
+    '--var', `GOOGLE_PHOTOS_BASE:${FAKE_GOOGLE_BASE}`,
+    '--var', `GOOGLE_REDIRECT_URI:${BASE}/api/google/callback`,
   ], {
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
@@ -87,6 +98,9 @@ async function main() {
     console.log('server ready\n');
     await runTests();
   } finally {
+    try {
+      fakeGoogle?.server.close();
+    } catch {}
     try {
       process.kill(-server.pid, 'SIGKILL');
     } catch {
@@ -105,6 +119,14 @@ async function main() {
     process.exit(1);
   }
   process.exit(0);
+}
+
+async function rawGet(client, path) {
+  const response = await fetch(`${BASE}${path}`, {
+    headers: client.cookieHeader() ? { cookie: client.cookieHeader() } : {},
+    redirect: 'manual',
+  });
+  return { status: response.status, location: response.headers.get('location') ?? '' };
 }
 
 async function runTests() {
@@ -417,6 +439,146 @@ async function runTests() {
     assert(actions.includes('device.enrolled'), 'enroll not audited');
     assert(actions.includes('memory.created'), 'create not audited');
     assert(actions.includes('backup.exported'), 'export not audited');
+  });
+
+
+  await test('google connect returns a PKCE authorization url with a one-time state', async () => {
+    const response = await owner.post('/api/google/connect');
+    assertEqual(response.status, 200, 'connect status');
+    const url = new URL(response.body.url);
+    assertEqual(url.searchParams.get('code_challenge_method'), 'S256', 'pkce method');
+    assert(url.searchParams.get('code_challenge'), 'missing pkce challenge');
+    assert(url.searchParams.get('access_type') === 'offline', 'offline access not requested');
+    assert(url.searchParams.get('scope').includes('photospicker'), 'picker scope missing');
+    const state = url.searchParams.get('state');
+    const missingCode = await rawGet(owner, `/api/google/callback?state=${encodeURIComponent(state)}`);
+    assertEqual(missingCode.status, 302, 'callback redirect');
+    assert(missingCode.location.includes('google=missing_code'), 'unexpected callback result');
+    const reused = await rawGet(owner, `/api/google/callback?state=${encodeURIComponent(state)}&code=code-alice`);
+    assert(reused.location.includes('google=invalid_state'), 'state was not single use');
+  });
+
+  let aliceAccountId = null;
+  await test('google callback stores the account server side and never returns the token', async () => {
+    const connect = await owner.post('/api/google/connect');
+    const state = new URL(connect.body.url).searchParams.get('state');
+    const callback = await rawGet(owner, `/api/google/callback?state=${encodeURIComponent(state)}&code=code-alice`);
+    assert(callback.location.includes('google=connected'), `callback failed: ${callback.location}`);
+    const accounts = await owner.get('/api/google/accounts');
+    assertEqual(accounts.body.accounts.length, 1, 'account not stored');
+    assertEqual(accounts.body.accounts[0].email, 'alice@example.com', 'wrong account');
+    assert(!JSON.stringify(accounts.body).includes('rt-alice'), 'refresh token leaked to the client');
+    aliceAccountId = accounts.body.accounts[0].id;
+    const row = d1(`SELECT token_cipher FROM google_accounts WHERE id = '${aliceAccountId}';`);
+    const cipher = row[0].results[0].token_cipher;
+    assert(cipher && !cipher.includes('rt-alice'), 'token not encrypted at rest');
+  });
+
+  await test('a second google account connects alongside the first', async () => {
+    const connect = await owner.post('/api/google/connect');
+    const state = new URL(connect.body.url).searchParams.get('state');
+    await rawGet(owner, `/api/google/callback?state=${encodeURIComponent(state)}&code=code-bob`);
+    const accounts = await owner.get('/api/google/accounts');
+    assertEqual(accounts.body.accounts.length, 2, 'second account missing');
+    const emails = accounts.body.accounts.map((account) => account.email).sort().join(',');
+    assertEqual(emails, 'alice@example.com,bob@example.com', 'wrong account set');
+  });
+
+  function addItems(accountEmail, items) {
+    for (const item of items) fakeGoogle.state.items.set(item.id, item);
+  }
+
+  async function pickerSession(accountId, items) {
+    addItems(accountId, items);
+    const created = await owner.post(`/api/google/accounts/${accountId}/picker`);
+    assertEqual(created.status, 200, 'picker session status');
+    const session = fakeGoogle.state.sessions.get(created.body.id);
+    session.items = items.map((item) => ({ id: item.id, type: item.type, createTime: item.createTime, mimeType: item.mimeType, filename: item.filename }));
+    return created.body.id;
+  }
+
+  const importedIds = [];
+  let importSessionId = null;
+  await test('import stores a photo and a video as memories with real attachments', async () => {
+    const sessionId = await pickerSession(aliceAccountId, [
+      { id: 'gp-photo-1', type: 'PHOTO', createTime: '2024-05-01T10:00:00.000Z', mimeType: 'image/png', filename: 'beach.png', bytes: PNG_BYTES },
+      { id: 'gp-video-1', type: 'VIDEO', createTime: '2024-05-02T10:00:00.000Z', mimeType: 'video/mp4', filename: 'clip.mp4', bytes: MP4_BYTES },
+    ]);
+    importSessionId = sessionId;
+    const run = await owner.post(`/api/google/accounts/${aliceAccountId}/import`, { sessionId });
+    assertEqual(run.status, 200, `import status ${run.status}`);
+    assertEqual(run.body.summary.imported, 2, `imported ${JSON.stringify(run.body.summary)}`);
+    const rows = d1("SELECT a.id, a.kind, a.size FROM attachments a JOIN memories m ON m.id = a.memory_id WHERE m.category = 'استيراد';");
+    assertEqual(rows[0].results.length, 2, 'attachments not stored');
+    const kinds = rows[0].results.map((row) => row.kind).sort().join(',');
+    assertEqual(kinds, 'image,video', `wrong kinds ${kinds}`);
+    importedIds.push(...rows[0].results.map((row) => row.id));
+    const download = await owner.get(`/api/attachments/${importedIds[0]}/download`);
+    assertEqual(download.status, 200, 'imported file not downloadable');
+  });
+
+  await test('re-importing the same picker session creates no duplicates', async () => {
+    const before = d1("SELECT count(*) AS c FROM memories WHERE category = 'استيراد';")[0].results[0].c;
+    const accounts = await owner.get('/api/google/accounts');
+    const sessionId = importSessionId;
+    const run = await owner.post(`/api/google/accounts/${aliceAccountId}/import`, { sessionId });
+    assertEqual(run.status, 200, 'second import status');
+    assertEqual(run.body.summary.imported, 0, 'duplicate import created files');
+    assert(run.body.summary.duplicate >= 2, `duplicate count ${run.body.summary.duplicate}`);
+    const after = d1("SELECT count(*) AS c FROM memories WHERE category = 'استيراد';")[0].results[0].c;
+    assertEqual(after, before, 'memories changed on duplicate import');
+    assert(accounts.body.accounts.length === 2, 'accounts changed');
+  });
+
+  let bobAccountId = null;
+  await test('the same photo from a second account is a duplicate, not a second file', async () => {
+    const accounts = await owner.get('/api/google/accounts');
+    bobAccountId = accounts.body.accounts.find((account) => account.email === 'bob@example.com').id;
+    const sessionId = await pickerSession(bobAccountId, [
+      { id: 'gp-bob-photo', type: 'PHOTO', createTime: '2024-05-01T10:00:00.000Z', mimeType: 'image/png', filename: 'beach-copy.png', bytes: PNG_BYTES },
+    ]);
+    const run = await owner.post(`/api/google/accounts/${bobAccountId}/import`, { sessionId });
+    assertEqual(run.status, 200, 'bob import status');
+    assertEqual(run.body.summary.imported, 0, 'cross account duplicate was imported again');
+    assertEqual(run.body.summary.duplicate, 1, 'cross account duplicate not counted');
+    const linked = d1("SELECT imported_media_id FROM media_sources WHERE source_id = 'gp-bob-photo';")[0].results;
+    assertEqual(linked.length, 1, 'the second account was not recorded as another source of the same file');
+    const aliceMedia = d1("SELECT imported_media_id FROM media_sources WHERE source_id = 'gp-photo-1';")[0].results[0].imported_media_id;
+    assertEqual(linked[0].imported_media_id, aliceMedia, 'the second account pointed at a different stored file');
+  });
+
+  await test('a re-encoded file for an already imported google item is not stored twice', async () => {
+    const sessionId = await pickerSession(aliceAccountId, [
+      { id: 'gp-photo-1', type: 'PHOTO', createTime: '2024-05-01T10:00:00.000Z', mimeType: 'image/png', filename: 'beach.png', bytes: PNG_BYTES_TWIN },
+    ]);
+    const run = await owner.post(`/api/google/accounts/${aliceAccountId}/import`, { sessionId });
+    assertEqual(run.body.summary.imported, 0, 'same google item imported twice');
+    assertEqual(run.body.summary.duplicate, 1, 'same google item not counted as duplicate');
+  });
+
+  await test('a failed download fails one item and succeeds on retry', async () => {
+    const items = [{ id: 'gp-photo-retry', type: 'PHOTO', createTime: '2024-06-01T10:00:00.000Z', mimeType: 'image/png', filename: 'retry.png', bytes: PNG_BYTES_TWIN }];
+    const sessionId = await pickerSession(aliceAccountId, items);
+    fakeGoogle.state.failNextDownload.add('gp-photo-retry');
+    const first = await owner.post(`/api/google/accounts/${aliceAccountId}/import`, { sessionId });
+    assertEqual(first.body.summary.failed, 1, 'failed download not reported');
+    assertEqual(first.body.summary.imported, 0, 'failed item was imported anyway');
+    const second = await owner.post(`/api/google/accounts/${aliceAccountId}/import`, { sessionId });
+    assertEqual(second.body.summary.imported, 1, 'retry did not import the item');
+    assertEqual(second.body.summary.failed, 0, 'retry still failed');
+  });
+
+  await test('imported files stay downloadable after the google account is revoked', async () => {
+    const revoke = await owner.del(`/api/google/accounts/${aliceAccountId}`);
+    assertEqual(revoke.status, 200, 'revoke status');
+    const row = d1(`SELECT token_cipher, status FROM google_accounts WHERE id = '${aliceAccountId}';`)[0].results[0];
+    assertEqual(row.token_cipher, '', 'token not wiped on revoke');
+    assertEqual(row.status, 'revoked', 'account not marked revoked');
+    const download = await owner.get(`/api/attachments/${importedIds[0]}/download`);
+    assertEqual(download.status, 200, 'imported file lost when the google account was revoked');
+    const accounts = await owner.get('/api/google/accounts');
+    const alice = accounts.body.accounts.find((account) => account.id === aliceAccountId);
+    assertEqual(alice.status, 'revoked', 'revoked status not exposed');
   });
 
   await test('wipe removes all memories and files', async () => {

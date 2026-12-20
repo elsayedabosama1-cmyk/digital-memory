@@ -1,0 +1,30 @@
+import { chromium } from 'playwright';
+const BASE = 'https://digital-memory-staging.elsayedabosama1.workers.dev';
+const browser = await chromium.launch();
+const out = [];
+for (const viewport of [{ width: 390, height: 844, tag: 'phone' }, { width: 1280, height: 900, tag: 'desktop' }]) {
+  const ctx = await browser.newContext({ locale: 'ar-EG', viewport, storageState: '/tmp/dm-state.json' });
+  const page = await ctx.newPage();
+  await page.goto(BASE, { waitUntil: 'domcontentloaded' });
+  const ready = await page.waitForSelector('.app', { timeout: 15000 }).then(() => true).catch(() => false);
+  if (!ready) throw new Error('locked: ' + (await page.locator('.locked').innerText()).slice(0, 150));
+  await page.getByRole('button', { name: 'ذكرى جديدة' }).first().click();
+  await page.getByLabel('العنوان').fill('فحص الواجهة الحية');
+  const attachButtons = await page.locator('.attach-actions button').allInnerTexts();
+  const hasFileInput = await page.locator('.attach-box input[type=file]').count();
+  const accept = await page.locator('.attach-box input[type=file]').getAttribute('accept');
+  const linkLabel = await page.locator('.link-row').innerText().catch(() => '');
+  const linkField = await page.getByLabel('رابط').count().catch(() => 0);
+  await page.getByLabel('تاريخ الواقعة').fill('2026-03-09');
+  const preview = await page.locator('.date-preview').innerText();
+  const dir = await page.getByLabel('تاريخ الواقعة').evaluate((el) => getComputedStyle(el).direction);
+  const inputValue = await page.getByLabel('تاريخ الواقعة').inputValue();
+  await page.screenshot({ path: `/downloads/live-check-${viewport.tag}.png`, fullPage: false });
+  await page.locator('.attach-box').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: `/downloads/live-check-attach-${viewport.tag}.png`, fullPage: false });
+  out.push({ viewport: viewport.tag, attachButtons, hasFileInput, accept, linkLabel: linkLabel.replace(/\s+/g, ' ').slice(0, 80), linkField, preview, dir, inputValue });
+  await ctx.close();
+}
+console.log(JSON.stringify(out, null, 2));
+await browser.close();

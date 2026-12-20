@@ -10,6 +10,12 @@ export interface Env {
   SESSION_SECRET: string;
   ENROLL_CODE: string;
   ENVIRONMENT?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_API_BASE?: string;
+  GOOGLE_AUTH_BASE?: string;
+  GOOGLE_REDIRECT_URI?: string;
+  GOOGLE_PHOTOS_BASE?: string;
 }
 
 export interface Session {
