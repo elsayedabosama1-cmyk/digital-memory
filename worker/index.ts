@@ -37,6 +37,7 @@ import {
   uploadAttachment,
 } from './routes/files';
 import { askHandler, searchHandler } from './routes/search';
+import { googleAccounts, googleCallback, googleConnect, googleImport, googlePicker, googleRevoke, googleRun, googleRuns } from './routes/google';
 import {
   auditHandler,
   categoriesHandler,
@@ -67,6 +68,14 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/logout$/, handler: logoutHandler },
   { method: 'POST', pattern: /^\/api\/logout-device$/, handler: logoutDeviceHandler },
   { method: 'GET', pattern: /^\/api\/devices$/, handler: listDevicesHandler },
+  { method: 'GET', pattern: /^\/api\/google\/accounts$/, handler: googleAccounts },
+  { method: 'POST', pattern: /^\/api\/google\/connect$/, handler: googleConnect },
+  { method: 'GET', pattern: /^\/api\/google\/callback$/, handler: googleCallback, public: true },
+  { method: 'DELETE', pattern: /^\/api\/google\/accounts\/(?<id>[^/]+)$/, handler: googleRevoke },
+  { method: 'POST', pattern: /^\/api\/google\/accounts\/(?<id>[^/]+)\/picker$/, handler: googlePicker },
+  { method: 'POST', pattern: /^\/api\/google\/accounts\/(?<id>[^/]+)\/import$/, handler: googleImport },
+  { method: 'GET', pattern: /^\/api\/google\/accounts\/(?<id>[^/]+)\/runs$/, handler: googleRuns },
+  { method: 'GET', pattern: /^\/api\/google\/runs\/(?<id>[^/]+)$/, handler: googleRun },
   { method: 'POST', pattern: /^\/api\/devices\/invites$/, handler: createInviteHandler },
   { method: 'DELETE', pattern: /^\/api\/devices\/(?<id>[^/]+)$/, handler: revokeDeviceHandler },
   { method: 'GET', pattern: /^\/api\/memories$/, handler: listMemories },
