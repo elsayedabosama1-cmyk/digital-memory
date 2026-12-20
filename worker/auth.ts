@@ -129,7 +129,7 @@ export async function enroll(env: Env, req: Request, code: string, label: string
       throw new HttpError(403, 'كود الاسترجاع يعمل فقط عند عدم وجود أجهزة مسجلة. استخدم رابط جهاز جديد من داخل التطبيق', 'recovery_locked');
     }
   }
-  const userId = existingOwner ?? crypto.randomUUID();
+  const userId = existingOwner ?? 'owner';
   if (!existingOwner) {
     await env.DB.prepare('INSERT INTO users (id, name, created_at) VALUES (?, ?, ?)')
       .bind(userId, 'المالك', now)

@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
-import { BASE, Client, ENROLL_CODE, d1, makePdf, makePng, sha256 } from './helpers.mjs';
+import { BASE, Client, ENROLL_CODE, d1, makePdf, makePng } from './helpers.mjs';
 
 const results = [];
 let failed = 0;
@@ -36,6 +36,14 @@ async function waitForServer(timeoutMs = 150000) {
   }
   const log = fs.existsSync('/tmp/wrangler-dev.log') ? fs.readFileSync('/tmp/wrangler-dev.log', 'utf8').split('\n').slice(-25).join('\n') : '';
   throw new Error(`server did not start\n${log}`);
+}
+
+async function drainAll(client, rounds = 6) {
+  for (let index = 0; index < rounds; index++) {
+    const response = await client.post('/api/jobs/drain');
+    if (response.body.pending === 0) return;
+    await new Promise((resolve) => setTimeout(resolve, 500));
+  }
 }
 
 function resetDatabase() {
@@ -104,11 +112,20 @@ async function runTests() {
   const owner = new Client();
   const owner2 = new Client();
 
-  await test('health reports database and storage driver', async () => {
+  await test('public health is a bare status with no internal detail', async () => {
     const response = await anon.get('/api/health');
     assertEqual(response.status, 200, 'health status');
-    assert(response.body.ok === true, 'database not ok');
-    assert(['d1', 'r2'].includes(response.body.storage), 'storage driver missing');
+    assertEqual(response.body.ok, true, 'database not ok');
+    const keys = Object.keys(response.body).sort().join(',');
+    assertEqual(keys, 'ok,service', `health leaked fields: ${keys}`);
+  });
+
+  await test('unauthenticated health cannot spend AI', async () => {
+    const response = await anon.get('/api/health/ai');
+    assertEqual(response.status, 401, 'AI check must require a session');
+    const legacy = await anon.get('/api/health?ai=1');
+    assertEqual(legacy.status, 200, 'health status');
+    assert(!('ai' in legacy.body), 'public health still runs an AI call');
   });
 
   await test('unauthenticated requests are rejected', async () => {
@@ -213,6 +230,41 @@ async function runTests() {
     assertEqual(expired.status, 410, 'expired link should fail');
   });
 
+  await test('html and svg uploads are refused', async () => {
+    const html = new TextEncoder().encode('<html><script>alert(1)</script></html>');
+    const asHtml = await owner.upload(`/api/memories/${memoryId}/attachments`, html, 'x.html', 'text/html');
+    assertEqual(asHtml.status, 415, 'text/html must be refused');
+    const asTxt = await owner.upload(`/api/memories/${memoryId}/attachments`, html, 'x.txt', 'text/html');
+    assertEqual(asTxt.status, 415, 'html declared behind a .txt name must be refused');
+    const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    const asSvg = await owner.upload(`/api/memories/${memoryId}/attachments`, svg, 'x.svg', 'image/svg+xml');
+    assertEqual(asSvg.status, 415, 'svg must be refused');
+    const plain = new TextEncoder().encode('نص عادي آمن');
+    const okText = await owner.upload(`/api/memories/${memoryId}/attachments`, plain, 'note.txt', 'text/plain');
+    assertEqual(okText.status, 201, 'plain text should be accepted');
+  });
+
+  await test('stored files are served inert with a locked down CSP', async () => {
+    const link = await owner.get(`/api/attachments/${attachmentId}/link`);
+    const raw = await anon.get(link.body.url);
+    assertEqual(raw.status, 200, 'signed url');
+    assertEqual(raw.headers.get('content-type'), 'image/png', 'content type');
+    assert((raw.headers.get('content-disposition') || '').startsWith('inline'), 'image should render inline');
+    assertEqual(raw.headers.get('x-content-type-options'), 'nosniff', 'nosniff');
+    assert((raw.headers.get('content-security-policy') || '').includes('sandbox'), 'missing sandbox CSP');
+  });
+
+  await test('app responses carry a real CSP and protective headers', async () => {
+    const page = await anon.get('/');
+    const csp = page.headers.get('content-security-policy') || '';
+    assert(csp.includes("default-src 'self'"), 'missing default-src');
+    assert(csp.includes("object-src 'none'"), 'missing object-src');
+    assert(!csp.includes('fonts.googleapis.com'), 'CSP still depends on external fonts');
+    assertEqual(page.headers.get('x-frame-options'), 'DENY', 'x-frame-options');
+    assertEqual(page.headers.get('referrer-policy'), 'no-referrer', 'referrer-policy');
+    assert((page.headers.get('strict-transport-security') || '').includes('max-age='), 'missing HSTS');
+  });
+
   await test('upload rejects spoofed and oversized payloads', async () => {
     const bad = await owner.upload(`/api/memories/${memoryId}/attachments`, new Uint8Array([0, 1, 2, 3, 4]), 'x.zip', 'application/zip');
     assertEqual(bad.status, 415, 'unknown type should be rejected');
@@ -224,8 +276,7 @@ async function runTests() {
     const pdf = makePdf('Digital Memory integration evidence 2026');
     const upload = await owner.upload(`/api/memories/${memoryId}/attachments`, pdf, 'evidence.pdf', 'application/pdf');
     assertEqual(upload.status, 201, 'pdf upload');
-    const drain = await owner.post('/api/jobs/drain');
-    assertEqual(drain.status, 200, 'drain status');
+    await drainAll(owner);
     const detail = await owner.get(`/api/memories/${memoryId}`);
     const pdfAttachment = detail.body.memory.attachments.find((item) => item.filename === 'evidence.pdf');
     assert(pdfAttachment, 'pdf attachment missing');
@@ -308,32 +359,43 @@ async function runTests() {
     assertEqual(blocked.status, 401, 'revoked device still has access');
   });
 
-  await test('a second user cannot read, update, delete or download owner data', async () => {
-    const secret = 'isolation-secret-value';
-    d1(`INSERT INTO users (id, name, created_at) VALUES ('user-b', 'B', '2026-01-01T00:00:00.000Z');
-INSERT INTO devices (id, user_id, label, created_at) VALUES ('device-b', 'user-b', 'B device', '2026-01-01T00:00:00.000Z');
-INSERT INTO sessions (id, user_id, device_id, token_hash, created_at, expires_at) VALUES ('session-b', 'user-b', 'device-b', '${sha256(secret)}', '2026-01-01T00:00:00.000Z', '2030-01-01T00:00:00.000Z');`);
+  await test('data layer enforces a single owner', async () => {
+    let secondUserRejected = false;
+    try {
+      d1("INSERT INTO users (id, name, created_at) VALUES ('user-b', 'B', '2026-01-01T00:00:00.000Z');");
+    } catch {
+      secondUserRejected = true;
+    }
+    assert(secondUserRejected, 'a second owner row was accepted');
+    const rows = d1('SELECT COUNT(*) AS n FROM users;');
+    assertEqual(Number(rows[0].results[0].n), 1, 'owner rows');
+    let orphanDeviceRejected = false;
+    try {
+      d1("INSERT INTO devices (id, user_id, label, created_at) VALUES ('device-x', 'ghost', 'x', '2026-01-01T00:00:00.000Z');");
+    } catch {
+      orphanDeviceRejected = true;
+    }
+    assert(orphanDeviceRejected, 'a device for an unknown owner was accepted');
+    let orphanMemoryRejected = false;
+    try {
+      d1("INSERT INTO memories (id, user_id, title, created_at, updated_at) VALUES ('memory-x', 'ghost', 'x', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');");
+    } catch {
+      orphanMemoryRejected = true;
+    }
+    assert(orphanMemoryRejected, 'a memory for an unknown owner was accepted');
+  });
+
+  await test('a forged session cannot reach owner data', async () => {
+    const secret = 'forged-secret-value';
     const attacker = new Client();
-    attacker.cookies.set('dm_session', `session-b.${secret}`);
-    const session = await attacker.get('/api/session');
-    assertEqual(session.body.authenticated, true, 'attacker session invalid');
+    attacker.cookies.set('dm_session', `session-forged.${secret}`);
     const read = await attacker.get(`/api/memories/${memoryId}`);
-    assertEqual(read.status, 404, 'cross user read allowed');
-    const update = await attacker.patch(`/api/memories/${memoryId}`, { title: 'hacked' });
-    assertEqual(update.status, 404, 'cross user update allowed');
+    assertEqual(read.status, 401, 'forged session read');
     const download = await attacker.get(`/api/attachments/${attachmentId}/download`);
-    assertEqual(download.status, 404, 'cross user download allowed');
-    const remove = await attacker.del(`/api/memories/${memoryId}?permanent=1`);
-    assertEqual(remove.status, 404, 'cross user delete allowed');
+    assertEqual(download.status, 401, 'forged session download');
     const list = await attacker.get('/api/memories');
-    assertEqual(list.body.memories.length, 0, 'cross user list leaked data');
-    const search = await attacker.get('/api/search?q=المشروع');
-    assertEqual(search.body.results.length, 0, 'cross user search leaked data');
-    const files = await attacker.get('/api/files');
-    assertEqual(files.body.files.length, 0, 'cross user files leaked');
-    const backup = await attacker.get('/api/backup/export');
-    assertEqual(backup.body.memories.length, 0, 'cross user backup leaked');
-    d1("DELETE FROM sessions WHERE id = 'session-b'; DELETE FROM devices WHERE id = 'device-b'; DELETE FROM users WHERE id = 'user-b';");
+    assertEqual(list.status, 401, 'forged session list');
+    d1("DELETE FROM sessions WHERE id = 'session-forged';");
   });
 
   await test('logout revokes the session cookie', async () => {

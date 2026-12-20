@@ -105,33 +105,25 @@ export async function logoutDeviceHandler(ctx: Ctx): Promise<Response> {
   return json({ ok: true, removedDevice: session.deviceId }, { headers: { 'set-cookie': clearSessionCookie(secureCookie(ctx.url)) } });
 }
 
+/** Public liveness check. No environment, storage, provider or error detail. */
 export async function healthHandler(ctx: Ctx): Promise<Response> {
-  const dbStart = Date.now();
-  let dbOk = false;
-  let dbError: string | null = null;
   try {
     await ctx.env.DB.prepare('SELECT 1 AS ok').first();
-    dbOk = true;
-  } catch (err) {
-    dbError = err instanceof Error ? err.message : String(err);
+    return json({ ok: true, service: 'digital-memory' });
+  } catch {
+    return json({ ok: false, service: 'digital-memory' }, { status: 503 });
   }
-  const aiCheck = ctx.url.searchParams.get('ai') === '1';
-  let aiOk: boolean | null = null;
-  if (aiCheck) {
-    try {
-      const result = (await ctx.env.AI.run('@cf/baai/bge-m3', { text: ['فحص'] })) as { data?: unknown };
-      aiOk = Array.isArray(result?.data);
-    } catch {
-      aiOk = false;
-    }
+}
+
+/** AI reachability check. Requires a device session and is rate limited: it spends model quota. */
+export async function aiHealthHandler(ctx: Ctx): Promise<Response> {
+  const session = requireSession(ctx.session);
+  const allowed = await allowRequest(ctx.env, `aihealth:${session.userId}`, 10, 3600);
+  if (!allowed) throw new HttpError(429, 'فحص الذكاء الاصطناعي متاح 10 مرات في الساعة', 'rate_limited');
+  try {
+    const result = (await ctx.env.AI.run('@cf/baai/bge-m3', { text: ['فحص'] })) as { data?: unknown };
+    return json({ ai: Array.isArray(result?.data) });
+  } catch {
+    return json({ ai: false });
   }
-  return json({
-    ok: dbOk,
-    service: 'digital-memory',
-    environment: ctx.env.ENVIRONMENT ?? 'production',
-    storage: ctx.env.FILES ? 'r2' : 'd1',
-    database: { ok: dbOk, latencyMs: Date.now() - dbStart, error: dbError },
-    ai: aiOk,
-    time: new Date().toISOString(),
-  });
 }

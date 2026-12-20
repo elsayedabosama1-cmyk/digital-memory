@@ -19,6 +19,10 @@ async function step(name, fn) {
   }
 }
 
+function assertEqual(actual, expected, message) {
+  if (actual !== expected) throw new Error(`${message} (expected ${expected}, got ${actual})`);
+}
+
 function assert(condition, message) {
   if (!condition) throw new Error(message);
 }
@@ -37,12 +41,28 @@ async function drain(client, rounds = 10) {
 const client = new Client();
 const anon = new Client();
 
-await step('live health with AI binding', async () => {
-  const response = await anon.get('/api/health?ai=1');
+await step('public health is a bare status', async () => {
+  const response = await anon.get('/api/health');
   assert(response.status === 200, `status ${response.status}`);
-  assert(response.body.database.ok, 'database not ok');
-  assert(response.body.ai === true, 'AI binding not reachable');
-  return `db ${response.body.database.latencyMs}ms, storage ${response.body.storage}, ai ${response.body.ai}`;
+  assertEqual(response.body.ok, true, 'not ok');
+  assertEqual(Object.keys(response.body).sort().join(','), 'ok,service', 'health leaks internal detail');
+  return Object.keys(response.body).join(',');
+});
+
+await step('unauthenticated health cannot spend AI', async () => {
+  const response = await anon.get('/api/health/ai');
+  assert(response.status === 401, `status ${response.status}`);
+  return '401';
+});
+
+await step('app page carries a real CSP and no external font source', async () => {
+  const page = await anon.get('/');
+  const csp = page.headers.get('content-security-policy') || '';
+  assert(csp.includes("default-src 'self'"), 'missing default-src');
+  assert(csp.includes("object-src 'none'"), 'missing object-src');
+  assert(!csp.includes('fonts.googleapis.com'), 'CSP depends on external fonts');
+  assert((page.headers.get('strict-transport-security') || '').includes('max-age='), 'missing HSTS');
+  return 'csp + hsts present';
 });
 
 await step('unauthenticated access denied', async () => {
@@ -57,6 +77,13 @@ await step('device enrollment with recovery code', async () => {
   const session = await client.get('/api/session');
   assert(session.body.authenticated, 'session not authenticated');
   return `device ${session.body.device.id.slice(0, 8)}`;
+});
+
+await step('AI check works for the enrolled device', async () => {
+  const response = await client.get('/api/health/ai');
+  assert(response.status === 200, `status ${response.status}`);
+  assert(response.body.ai === true, 'AI binding not reachable');
+  return 'ai true';
 });
 
 let memoryId = '';
@@ -138,6 +165,15 @@ await step('transcript text is searchable', async () => {
   const search = await client.get(`/api/search?q=${encodeURIComponent(words.join(' '))}&mode=lexical`);
   assert(search.body.results.some((item) => item.memoryId === memoryId), `not found for ${words.join(' ')}`);
   return words.join(' ');
+});
+
+await step('html upload is refused', async () => {
+  const html = new TextEncoder().encode('<html><script>alert(1)</script></html>');
+  const asHtml = await client.upload(`/api/memories/${memoryId}/attachments`, html, 'x.html', 'text/html');
+  assert(asHtml.status === 415, `text/html accepted with ${asHtml.status}`);
+  const asTxt = await client.upload(`/api/memories/${memoryId}/attachments`, html, 'x.txt', 'text/html');
+  assert(asTxt.status === 415, `html behind .txt accepted with ${asTxt.status}`);
+  return '415 for text/html';
 });
 
 await step('image upload and signed link', async () => {

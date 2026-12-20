@@ -3,6 +3,7 @@ import { HttpError, assertSameOriginMutation, handleError, json, problem } from 
 import { readSession } from './auth';
 import { drainJobs } from './jobs';
 import {
+  aiHealthHandler,
   createInviteHandler,
   enrollHandler,
   healthHandler,
@@ -62,6 +63,7 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/enroll$/, handler: enrollHandler, public: true },
   { method: 'GET', pattern: /^\/api\/session$/, handler: sessionHandler },
   { method: 'GET', pattern: /^\/api\/health$/, handler: healthHandler, public: true },
+  { method: 'GET', pattern: /^\/api\/health\/ai$/, handler: aiHealthHandler },
   { method: 'POST', pattern: /^\/api\/logout$/, handler: logoutHandler },
   { method: 'POST', pattern: /^\/api\/logout-device$/, handler: logoutDeviceHandler },
   { method: 'GET', pattern: /^\/api\/devices$/, handler: listDevicesHandler },
@@ -100,12 +102,35 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/account\/wipe$/, handler: wipeHandler },
 ];
 
-function securityHeaders(response: Response): Response {
+const APP_CSP = [
+  "default-src 'self'",
+  "base-uri 'none'",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "font-src 'self'",
+  "connect-src 'self'",
+  "worker-src 'self'",
+].join('; ');
+
+const API_CSP = "default-src 'none'; frame-ancestors 'none'; sandbox";
+
+function securityHeaders(response: Response, url: URL): Response {
   const headers = new Headers(response.headers);
   headers.set('x-content-type-options', 'nosniff');
   headers.set('x-frame-options', 'DENY');
   headers.set('referrer-policy', 'no-referrer');
-  headers.set('permissions-policy', 'geolocation=(), camera=(), microphone=()');
+  headers.set('permissions-policy', 'geolocation=(), camera=(), microphone=(), payment=()');
+  headers.set('strict-transport-security', 'max-age=31536000; includeSubDomains');
+  headers.set('cross-origin-opener-policy', 'same-origin');
+  headers.set('cross-origin-resource-policy', 'same-origin');
+  if (!headers.has('content-security-policy')) {
+    headers.set('content-security-policy', url.pathname.startsWith('/api/') ? API_CSP : APP_CSP);
+  }
   if (!headers.has('cache-control')) headers.set('cache-control', 'no-store');
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
@@ -122,12 +147,12 @@ async function handleApi(env: Env, req: Request, url: URL): Promise<Response> {
       assertSameOriginMutation(req, url);
       const session = route.public ? null : await readSession(env, req);
       const response = await route.handler({ env, req, url, session, params });
-      return securityHeaders(response);
+      return securityHeaders(response, url);
     } catch (err) {
-      return securityHeaders(handleError(err));
+      return securityHeaders(handleError(err), url);
     }
   }
-  return securityHeaders(problem(404, 'المسار غير موجود', 'route_not_found'));
+  return securityHeaders(problem(404, 'المسار غير موجود', 'route_not_found'), url);
 }
 
 export default {
@@ -140,9 +165,9 @@ export default {
     const assetResponse = await env.ASSETS.fetch(request);
     if (assetResponse.status === 404 && !url.pathname.includes('.')) {
       const indexRequest = new Request(new URL('/index.html', url), request);
-      return securityHeaders(await env.ASSETS.fetch(indexRequest));
+      return securityHeaders(await env.ASSETS.fetch(indexRequest), url);
     }
-    return securityHeaders(assetResponse);
+    return securityHeaders(assetResponse, url);
   },
 
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {

@@ -110,8 +110,15 @@ export function sniffFile(bytes: Uint8Array, declaredMime: string, filename: str
     }
     throw new HttpError(415, 'ملفات ZIP غير مدعومة', 'unsupported_type');
   }
-  if (declared.startsWith('text/') || ext === 'txt' || ext === 'md') {
-    return { kind: 'document', mime: declared.startsWith('text/') ? declared : 'text/plain' };
+  // Only plain text is accepted. Markup, SVG and scripts are refused: they would be
+  // served from the application origin and could execute in the user's session.
+  const unsafeText = ['text/html', 'application/xhtml+xml', 'image/svg+xml', 'text/xml', 'application/xml',
+    'text/javascript', 'application/javascript', 'text/css'];
+  if (unsafeText.includes(declared)) {
+    throw new HttpError(415, 'هذا النوع غير مسموح لأسباب أمنية. المسموح نص عادي فقط', 'unsafe_type');
+  }
+  if (declared === 'text/plain' || (declared === '' && (ext === 'txt' || ext === 'md'))) {
+    return { kind: 'document', mime: 'text/plain' };
   }
   throw new HttpError(415, 'نوع الملف غير مدعوم. المسموح: صور، PDF، DOCX، TXT، صوت، فيديو', 'unsupported_type');
 }

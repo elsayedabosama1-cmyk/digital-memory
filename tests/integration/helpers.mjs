@@ -17,8 +17,14 @@ export function d1(sql) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const start = out.indexOf('[');
-  if (start < 0) return [];
-  return JSON.parse(out.slice(start));
+  if (start < 0) {
+    if (/error|Error/.test(out)) throw new Error(`d1 error: ${out.slice(0, 300)}`);
+    return [];
+  }
+  const parsed = JSON.parse(out.slice(start));
+  const failed = parsed.find((item) => item && (item.success === false || item.error));
+  if (failed) throw new Error(`d1 error: ${JSON.stringify(failed).slice(0, 300)}`);
+  return parsed;
 }
 
 export class Client {

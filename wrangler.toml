@@ -9,7 +9,7 @@ workers_dev = true
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*"]
+run_worker_first = true
 
 [[d1_databases]]
 binding = "DB"
@@ -41,12 +41,12 @@ name = "digital-memory-staging"
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*"]
+run_worker_first = true
 
 [[env.staging.d1_databases]]
 binding = "DB"
 database_name = "digital-memory-db-staging"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "2f859eda-8230-4dae-8056-cb0da2e1daf4"
 migrations_dir = "migrations"
 
 # [[env.staging.r2_buckets]]

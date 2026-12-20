@@ -163,13 +163,21 @@ export async function rawAttachment(ctx: Ctx): Promise<Response> {
   if (!row) throw new HttpError(404, 'الملف غير موجود', 'not_found');
   const bytes = await fileStore(ctx.env).get(row.r2_key);
   if (!bytes) throw new HttpError(404, 'الملف غير متوفر في التخزين', 'missing_blob');
+  // Only inert media may render in the page. Everything else is a download, and every
+  // response carries a locked-down CSP so a stored file can never run script.
+  const inline = row.mime.startsWith('image/') || row.mime.startsWith('audio/') || row.mime.startsWith('video/');
+  const safeMime = /^(image\/(png|jpeg|gif|webp)|audio\/(mpeg|mp4|ogg|wav|x-wav)|video\/(mp4|webm|quicktime)|application\/pdf|text\/plain)$/.test(row.mime)
+    ? row.mime
+    : 'application/octet-stream';
   return new Response(bytes, {
     headers: {
-      'content-type': row.mime,
+      'content-type': safeMime,
       'content-length': String(bytes.length),
-      'content-disposition': `inline; filename*=UTF-8''${encodeURIComponent(row.filename)}`,
+      'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(row.filename)}`,
       'cache-control': 'private, max-age=60',
       'x-content-type-options': 'nosniff',
+      'content-security-policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
+      'cross-origin-resource-policy': 'same-origin',
     },
   });
 }
