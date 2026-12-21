@@ -724,7 +724,7 @@ async function runTests() {
     assert(!authUrl.searchParams.get('scope')?.includes('photospicker'), 'sign-in must not ask for Photos');
     const state = authUrl.searchParams.get('state');
     assert(state, 'no state in sign-in url');
-    const callback = await fetch(`${BASE}/api/auth/google/callback?state=${encodeURIComponent(state)}&code=code-alice`, { redirect: 'manual' });
+    const callback = await fetch(`${BASE}/api/google/callback?state=${encodeURIComponent(state)}&code=code-alice`, { redirect: 'manual' });
     assertEqual(callback.status, 302, 'callback status');
     assertEqual(callback.headers.get('location'), `${BASE}/#/`, 'callback did not land in the app');
     const cookie = (callback.headers.getSetCookie?.() ?? []).join('; ');
@@ -740,7 +740,7 @@ async function runTests() {
   await test('google sign-in rejects any account that is not the owner', async () => {
     const start = await fetch(`${BASE}/api/auth/google/start`, { redirect: 'manual' });
     const state = new URL(start.headers.get('location')).searchParams.get('state');
-    const callback = await fetch(`${BASE}/api/auth/google/callback?state=${encodeURIComponent(state)}&code=code-bob`, { redirect: 'manual' });
+    const callback = await fetch(`${BASE}/api/google/callback?state=${encodeURIComponent(state)}&code=code-bob`, { redirect: 'manual' });
     assertEqual(callback.status, 302, 'rejected callback status');
     assert(callback.headers.get('location').includes('email_not_allowed'), `wrong rejection ${callback.headers.get('location')}`);
     assert(!(callback.headers.getSetCookie?.() ?? []).join(';').includes('dm_session='), 'session issued to a non-owner account');
@@ -750,7 +750,7 @@ async function runTests() {
     fakeGoogle.state.idTokenOverrides = { aud: 'someone-elses-client' };
     const wrongAudience = await fetch(`${BASE}/api/auth/google/start`, { redirect: 'manual' });
     const stateA = new URL(wrongAudience.headers.get('location')).searchParams.get('state');
-    const callbackA = await fetch(`${BASE}/api/auth/google/callback?state=${encodeURIComponent(stateA)}&code=code-alice`, { redirect: 'manual' });
+    const callbackA = await fetch(`${BASE}/api/google/callback?state=${encodeURIComponent(stateA)}&code=code-alice`, { redirect: 'manual' });
     assert(callbackA.headers.get('location').includes('google_token_audience'), `audience not checked: ${callbackA.headers.get('location')}`);
     assert(!(callbackA.headers.getSetCookie?.() ?? []).join(';').includes('dm_session='), 'session issued for a foreign audience');
 
@@ -758,7 +758,7 @@ async function runTests() {
     fakeGoogle.state.idTokenWrongKey = true;
     const forged = await fetch(`${BASE}/api/auth/google/start`, { redirect: 'manual' });
     const stateB = new URL(forged.headers.get('location')).searchParams.get('state');
-    const callbackB = await fetch(`${BASE}/api/auth/google/callback?state=${encodeURIComponent(stateB)}&code=code-alice`, { redirect: 'manual' });
+    const callbackB = await fetch(`${BASE}/api/google/callback?state=${encodeURIComponent(stateB)}&code=code-alice`, { redirect: 'manual' });
     assert(callbackB.headers.get('location').includes('google_token_invalid'), `signature not checked: ${callbackB.headers.get('location')}`);
     assert(!(callbackB.headers.getSetCookie?.() ?? []).join(';').includes('dm_session='), 'session issued for a forged token');
     fakeGoogle.state.idTokenWrongKey = false;
@@ -768,7 +768,7 @@ async function runTests() {
     fakeGoogle.state.idTokenOverrides = { email_verified: false };
     const start = await fetch(`${BASE}/api/auth/google/start`, { redirect: 'manual' });
     const state = new URL(start.headers.get('location')).searchParams.get('state');
-    const callback = await fetch(`${BASE}/api/auth/google/callback?state=${encodeURIComponent(state)}&code=code-alice`, { redirect: 'manual' });
+    const callback = await fetch(`${BASE}/api/google/callback?state=${encodeURIComponent(state)}&code=code-alice`, { redirect: 'manual' });
     assert(callback.headers.get('location').includes('email_unverified'), `unverified email accepted: ${callback.headers.get('location')}`);
     fakeGoogle.state.idTokenOverrides = null;
   });

@@ -45,7 +45,7 @@ async function pkce(): Promise<{ verifier: string; challenge: string }> {
 export async function createAuthRequest(env: Env, userId: string, origin: string): Promise<{ url: string; state: string }> {
   if (!googleConfigured(env)) throw new HttpError(501, 'ربط Google غير مهيأ على الخادم بعد', 'google_not_configured');
   const { verifier, challenge } = await pkce();
-  const state = randomToken(24);
+  const state = `${CONNECT_STATE_PREFIX}${randomToken(24)}`;
   const stateHash = await sha256Hex(state);
   const now = new Date();
   const expires = new Date(now.getTime() + STATE_TTL_MINUTES * 60 * 1000);
@@ -71,16 +71,20 @@ export async function createAuthRequest(env: Env, userId: string, origin: string
 }
 
 export const SIGNIN_SCOPES = ['openid', 'email', 'profile'];
+export const SIGNIN_STATE_PREFIX = 'signin.';
+export const CONNECT_STATE_PREFIX = 'connect.';
 
 /** Sign-in asks only for identity, never for Photos. */
 export async function createSignInRequest(env: Env, userId: string, origin: string): Promise<{ url: string; state: string }> {
   if (!googleConfigured(env)) throw new HttpError(501, 'تسجيل الدخول بGoogle غير مهيأ على الخادم بعد', 'google_not_configured');
   const { verifier, challenge } = await pkce();
-  const state = randomToken(24);
+  // The flow is carried inside the state value, so sign-in can share the redirect URI
+  // that is already registered for connecting Photos — no Google console change needed.
+  const state = `${SIGNIN_STATE_PREFIX}${randomToken(24)}`;
   const stateHash = await sha256Hex(state);
   const now = new Date();
   const expires = new Date(now.getTime() + STATE_TTL_MINUTES * 60 * 1000);
-  const redirect = env.GOOGLE_SIGNIN_REDIRECT_URI || `${origin}/api/auth/google/callback`;
+  const redirect = env.GOOGLE_SIGNIN_REDIRECT_URI || env.GOOGLE_REDIRECT_URI || `${origin}/api/google/callback`;
   await env.DB.prepare(
     'INSERT INTO google_oauth_states (id, user_id, state_hash, code_verifier, redirect_uri, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
   )

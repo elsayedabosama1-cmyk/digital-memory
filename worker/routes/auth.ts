@@ -1,7 +1,7 @@
 import type { Ctx } from '../env';
 import { HttpError, json, readJson, sessionCookie, clearSessionCookie } from '../lib/http';
 import { SESSION_TTL_DAYS, activeDeviceCount, createInvite, enroll, ownerUserId, readSession, requireSession, revokeDevice, signInWithGoogle } from '../auth';
-import { consumeAuthState, createSignInRequest, exchangeCode } from '../google/oauth';
+import { SIGNIN_STATE_PREFIX, consumeAuthState, createSignInRequest, exchangeCode } from '../google/oauth';
 import { verifyGoogleIdToken } from '../google/idtoken';
 import { audit } from '../lib/audit';
 import { allowRequest } from '../lib/ratelimit';
@@ -56,6 +56,7 @@ export async function googleSignInCallback(ctx: Ctx): Promise<Response> {
   const code = ctx.url.searchParams.get('code') ?? '';
   const denied = ctx.url.searchParams.get('error');
   if (denied) return redirectWithCookie(`${origin}/#/locked?error=denied`);
+  if (!state.startsWith(SIGNIN_STATE_PREFIX)) return redirectWithCookie(`${origin}/#/locked?error=invalid_state`);
   const pending = await consumeAuthState(ctx.env, state);
   if (!pending || !code) return redirectWithCookie(`${origin}/#/locked?error=invalid_state`);
   try {
