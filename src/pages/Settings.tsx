@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, Download, HardDriveDownload, Laptop, LogOut, Plus, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
+import { Check, Copy, Download, HardDriveDownload, Laptop, LogOut, Plus, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import { api, ApiError, formatBytes, formatDateTime } from '../api';
-import type { Device, Invite, Job } from '../types';
+import type { Device, Job } from '../types';
 import { Loading, Pill } from '../components/ui';
 
 interface AuditEvent {
@@ -14,9 +14,7 @@ interface AuditEvent {
 
 export function SettingsPage({ onLogout, theme, onTheme }: { onLogout: () => void; theme: 'dark' | 'light'; onTheme: (theme: 'dark' | 'light') => void }) {
   const [devices, setDevices] = useState<Device[] | null>(null);
-  const [invites, setInvites] = useState<Invite[]>([]);
   const [currentDevice, setCurrentDevice] = useState('');
-  const [newInvite, setNewInvite] = useState<{ code: string; expiresAt: string } | null>(null);
   const [jobs, setJobs] = useState<Job[]>([]);
   const [audit, setAudit] = useState<AuditEvent[]>([]);
   const [notice, setNotice] = useState('');
@@ -28,12 +26,11 @@ export function SettingsPage({ onLogout, theme, onTheme }: { onLogout: () => voi
   async function load() {
     try {
       const [deviceData, jobData, auditData] = await Promise.all([
-        api.get<{ devices: Device[]; invites: Invite[]; currentDeviceId: string }>('/api/devices'),
+        api.get<{ devices: Device[]; currentDeviceId: string }>('/api/devices'),
         api.get<{ jobs: Job[] }>('/api/jobs'),
         api.get<{ events: AuditEvent[] }>('/api/audit?limit=30'),
       ]);
       setDevices(deviceData.devices);
-      setInvites(deviceData.invites);
       setCurrentDevice(deviceData.currentDeviceId);
       setJobs(jobData.jobs);
       setAudit(auditData.events);
@@ -43,17 +40,6 @@ export function SettingsPage({ onLogout, theme, onTheme }: { onLogout: () => voi
   }
 
   useEffect(() => { void load(); }, []);
-
-  async function createInvite() {
-    try {
-      const result = await api.post<{ code: string; expiresAt: string }>('/api/devices/invites');
-      setNewInvite(result);
-      setNotice('أنشئ رابط جهاز جديد. صالح لمدة ساعة ولمرة واحدة.');
-      await load();
-    } catch (err) {
-      setNotice(err instanceof ApiError ? err.message : 'تعذر إنشاء الرابط');
-    }
-  }
 
   async function revoke(id: string) {
     if (!window.confirm('إلغاء هذا الجهاز؟ سيتوقف عن الوصول فورًا.')) return;
@@ -124,17 +110,9 @@ export function SettingsPage({ onLogout, theme, onTheme }: { onLogout: () => voi
       <div className="panel">
         <div className="panel-head">
           <h2><Laptop size={16} /> الأجهزة والتسجيل</h2>
-          <button className="primary" onClick={() => void createInvite()}><Plus size={15} /> رابط جهاز جديد</button>
+
         </div>
-        <p className="muted">التسجيل بدون كلمة مرور. الرابط صالح لمدة ساعة ولمرة واحدة فقط.</p>
-        {newInvite && (
-          <div className="invite-box">
-            <code dir="ltr">{newInvite.code}</code>
-            <button className="secondary" onClick={() => { void navigator.clipboard.writeText(newInvite.code); setNotice('تم نسخ الرابط'); }}><Copy size={15} /> نسخ</button>
-            <button className="icon-btn" onClick={() => setNewInvite(null)} aria-label="إغلاق"><X size={15} /></button>
-            <small>ينتهي: {formatDateTime(newInvite.expiresAt)}</small>
-          </div>
-        )}
+        <p className="muted">التسجيل بحساب Google فقط. أي جهاز تدخل عليه بحسابك يظهر هنا، وتقدر تلغيه في أي وقت.</p>
         <ul className="device-list">
           {devices.map((device) => (
             <li key={device.id}>
@@ -148,17 +126,7 @@ export function SettingsPage({ onLogout, theme, onTheme }: { onLogout: () => voi
             </li>
           ))}
         </ul>
-        {invites.length > 0 && (
-          <div className="invite-list">
-            <span>الروابط:</span>
-            {invites.map((invite) => (
-              <Pill key={invite.id} tone={invite.state === 'valid' ? 'ok' : 'muted'}>{invite.state === 'valid' ? 'صالح' : invite.state === 'used' ? 'مستخدم' : 'منتهٍ'} · {formatDateTime(invite.createdAt)}</Pill>
-            ))}
-          </div>
-        )}
-        <div className="row-actions">
-          <button className="danger" onClick={onLogout}><LogOut size={15} /> إخراج هذا الجهاز</button>
-        </div>
+        <button className="danger" onClick={onLogout}><LogOut size={15} /> إخراج هذا الجهاز</button>
       </div>
 
       <div className="panel">

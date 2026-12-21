@@ -1,6 +1,6 @@
 import type { Ctx } from '../env';
-import { HttpError, json, readJson, sessionCookie, clearSessionCookie } from '../lib/http';
-import { SESSION_TTL_DAYS, activeDeviceCount, createInvite, enroll, ownerUserId, readSession, requireSession, revokeDevice, signInWithGoogle } from '../auth';
+import { HttpError, json, sessionCookie, clearSessionCookie } from '../lib/http';
+import { SESSION_TTL_DAYS, activeDeviceCount, ownerUserId, requireSession, revokeDevice, signInWithGoogle } from '../auth';
 import { SIGNIN_STATE_PREFIX, consumeAuthState, createSignInRequest, exchangeCode } from '../google/oauth';
 import { verifyGoogleIdToken } from '../google/idtoken';
 import { audit } from '../lib/audit';
@@ -8,22 +8,6 @@ import { allowRequest } from '../lib/ratelimit';
 
 function secureCookie(url: URL): boolean {
   return url.protocol === 'https:';
-}
-
-export async function enrollHandler(ctx: Ctx): Promise<Response> {
-  const body = await readJson<{ code?: string; label?: string }>(ctx.req);
-  const result = await enroll(ctx.env, ctx.req, String(body.code ?? ''), String(body.label ?? ''));
-  const cookie = sessionCookie(result.cookie, SESSION_TTL_DAYS * 24 * 60 * 60, secureCookie(ctx.url));
-  const session = await readSession(ctx.env, new Request(ctx.req.url, { headers: { cookie: `dm_session=${result.cookie}` } }));
-  return json(
-    {
-      enrolled: true,
-      method: result.method,
-      user: { id: result.userId, name: session?.userName ?? 'المالك' },
-      device: { id: result.deviceId, label: session?.deviceLabel ?? '' },
-    },
-    { headers: { 'set-cookie': cookie } },
-  );
 }
 
 function redirectWithCookie(url: string, cookie?: string): Response {
@@ -125,14 +109,6 @@ export async function listDevicesHandler(ctx: Ctx): Promise<Response> {
       state: i.used_at ? 'used' : new Date(i.expires_at).getTime() < Date.now() ? 'expired' : 'valid',
     })),
   });
-}
-
-export async function createInviteHandler(ctx: Ctx): Promise<Response> {
-  const session = requireSession(ctx.session);
-  const allowed = await allowRequest(ctx.env, `invite:${session.userId}`, 20, 3600);
-  if (!allowed) throw new HttpError(429, 'أنشأت روابط كثيرة. انتظر قليلًا', 'rate_limited');
-  const invite = await createInvite(ctx.env, session.userId, session.deviceId);
-  return json({ code: invite.code, expiresAt: invite.expiresAt, ttlMinutes: 60 });
 }
 
 export async function revokeDeviceHandler(ctx: Ctx): Promise<Response> {
