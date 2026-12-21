@@ -49,6 +49,20 @@ async function drainAll(client, rounds = 6) {
   }
 }
 
+
+/** Signs a client in the way the app now does: Google sign-in, verified server side. */
+async function signIn(client, code = 'code-alice') {
+  const start = await fetch(`${BASE}/api/auth/google/start`, { redirect: 'manual' });
+  const state = new URL(start.headers.get('location')).searchParams.get('state');
+  const callback = await fetch(`${BASE}/api/google/callback?state=${encodeURIComponent(state)}&code=${code}`, { redirect: 'manual' });
+  for (const item of callback.headers.getSetCookie?.() ?? []) {
+    const [pair] = item.split(';');
+    const index = pair.indexOf('=');
+    client.cookies.set(pair.slice(0, index), pair.slice(index + 1));
+  }
+  return callback;
+}
+
 function resetDatabase() {
   const tables = [
     'duplicate_group_items', 'duplicate_groups',
@@ -166,24 +180,20 @@ async function runTests() {
     assertEqual(response.status, 403, 'expected 403 without header');
   });
 
-  await test('wrong enrollment code is rejected', async () => {
-    const response = await anon.post('/api/enroll', { code: 'wrong-code', label: 'test' });
-    assertEqual(response.status, 400, 'expected 400');
+  await test('the device enrollment endpoint no longer exists', async () => {
+    const response = await anon.post('/api/enroll', { code: 'anything', label: 'test' });
+    assert(response.status === 404 || response.status === 401, `enroll endpoint still answers (${response.status})`);
+    const invite = await owner.post('/api/devices/invites');
+    assert(invite.status === 404 || invite.status === 401, `invite endpoint still answers (${invite.status})`);
   });
 
-  await test('first device enrolls with the recovery code', async () => {
-    const response = await owner.post('/api/enroll', { code: ENROLL_CODE, label: 'جهاز الاختبار' });
-    assertEqual(response.status, 200, 'enroll status');
-    assert(response.body.enrolled === true, 'not enrolled');
+  await test('google sign-in creates the owner session', async () => {
+    const callback = await signIn(owner);
+    assertEqual(callback.status, 302, 'sign-in status');
+    assertEqual(callback.headers.get('location'), `${BASE}/#/`, 'sign-in did not land in the app');
     const session = await owner.get('/api/session');
-    assert(session.body.authenticated === true, 'session not authenticated');
+    assertEqual(session.body.authenticated, true, 'session not authenticated');
     assertEqual(session.body.devices, 1, 'device count');
-  });
-
-  await test('recovery code stops working once a device exists', async () => {
-    const response = await anon.post('/api/enroll', { code: ENROLL_CODE, label: 'جهاز ثان' });
-    assertEqual(response.status, 403, 'expected 403');
-    assertEqual(response.body.error.code, 'recovery_locked', 'error code');
   });
 
   let memoryId = '';
@@ -361,14 +371,9 @@ async function runTests() {
     assertEqual(after.body.memories.length, before.body.memories.length, 'row count changed');
   });
 
-  await test('second device enrolls with a single use invite', async () => {
-    const invite = await owner.post('/api/devices/invites');
-    assertEqual(invite.status, 200, 'invite status');
-    const enrolled = await owner2.post('/api/enroll', { code: invite.body.code, label: 'جهاز ثان' });
-    assertEqual(enrolled.status, 200, 'invite enroll status');
-    assertEqual(enrolled.body.method, 'invite', 'method');
-    const reused = await anon.post('/api/enroll', { code: invite.body.code, label: 'ثالث' });
-    assertEqual(reused.status, 400, 'invite must be single use');
+  await test('a second google sign-in creates its own device session', async () => {
+    const callback = await signIn(owner2);
+    assertEqual(callback.status, 302, 'second sign-in status');
     const devices = await owner.get('/api/devices');
     assertEqual(devices.body.devices.filter((device) => !device.revokedAt).length, 2, 'device count');
   });
@@ -425,10 +430,9 @@ async function runTests() {
   });
 
   await test('logout revokes the session cookie', async () => {
-    const invite = await owner.post('/api/devices/invites');
     const temp = new Client();
-    const enrolled = await temp.post('/api/enroll', { code: invite.body.code, label: 'مؤقت' });
-    assertEqual(enrolled.status, 200, 'temp enroll');
+    const signedIn = await signIn(temp);
+    assertEqual(signedIn.status, 302, 'temp sign-in');
     const before = await temp.get('/api/session');
     assertEqual(before.body.authenticated, true, 'temp session');
     const logout = await temp.post('/api/logout');
@@ -440,7 +444,7 @@ async function runTests() {
   await test('audit log records security events', async () => {
     const response = await owner.get('/api/audit?limit=100');
     const actions = response.body.events.map((event) => event.action);
-    assert(actions.includes('device.enrolled'), 'enroll not audited');
+    assert(actions.includes('auth.google_signin'), 'sign-in not audited');
     assert(actions.includes('memory.created'), 'create not audited');
     assert(actions.includes('backup.exported'), 'export not audited');
   });

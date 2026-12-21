@@ -4,8 +4,6 @@ import { readSession } from './auth';
 import { drainJobs } from './jobs';
 import {
   aiHealthHandler,
-  createInviteHandler,
-  enrollHandler,
   googleSignInCallback,
   googleSignInStart,
   healthHandler,
@@ -63,7 +61,6 @@ interface Route {
 }
 
 const routes: Route[] = [
-  { method: 'POST', pattern: /^\/api\/enroll$/, handler: enrollHandler, public: true },
   { method: 'GET', pattern: /^\/api\/auth\/google\/start$/, handler: googleSignInStart, public: true },
   { method: 'GET', pattern: /^\/api\/auth\/google\/callback$/, handler: googleSignInCallback, public: true },
   { method: 'GET', pattern: /^\/api\/session$/, handler: sessionHandler },
@@ -84,7 +81,6 @@ const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/dedupe\/rebuild$/, handler: dedupeRebuild },
   { method: 'GET', pattern: /^\/api\/dedupe\/report$/, handler: dedupeReportHandler },
   { method: 'GET', pattern: /^\/api\/dedupe\/groups\.csv$/, handler: dedupeCsvHandler },
-  { method: 'POST', pattern: /^\/api\/devices\/invites$/, handler: createInviteHandler },
   { method: 'DELETE', pattern: /^\/api\/devices\/(?<id>[^/]+)$/, handler: revokeDeviceHandler },
   { method: 'GET', pattern: /^\/api\/memories$/, handler: listMemories },
   { method: 'POST', pattern: /^\/api\/memories$/, handler: createMemory },
