@@ -1,6 +1,8 @@
 import type { Ctx } from '../env';
 import { HttpError, json, readJson, sessionCookie, clearSessionCookie } from '../lib/http';
-import { SESSION_TTL_DAYS, activeDeviceCount, createInvite, enroll, readSession, requireSession, revokeDevice } from '../auth';
+import { SESSION_TTL_DAYS, activeDeviceCount, createInvite, enroll, ownerUserId, readSession, requireSession, revokeDevice, signInWithGoogle } from '../auth';
+import { SIGNIN_STATE_PREFIX, consumeAuthState, createSignInRequest, exchangeCode } from '../google/oauth';
+import { verifyGoogleIdToken } from '../google/idtoken';
 import { audit } from '../lib/audit';
 import { allowRequest } from '../lib/ratelimit';
 
@@ -22,6 +24,51 @@ export async function enrollHandler(ctx: Ctx): Promise<Response> {
     },
     { headers: { 'set-cookie': cookie } },
   );
+}
+
+function redirectWithCookie(url: string, cookie?: string): Response {
+  const headers = new Headers({ location: url, 'cache-control': 'no-store' });
+  if (cookie) headers.set('set-cookie', cookie);
+  return new Response(null, { status: 302, headers });
+}
+
+export async function googleSignInStart(ctx: Ctx): Promise<Response> {
+  const origin = ctx.url.origin;
+  let userId = await ownerUserId(ctx.env);
+  if (!userId) {
+    userId = 'owner';
+    await ctx.env.DB.prepare('INSERT OR IGNORE INTO users (id, name, created_at) VALUES (?, ?, ?)')
+      .bind(userId, 'المالك', new Date().toISOString())
+      .run();
+  }
+  try {
+    const { url } = await createSignInRequest(ctx.env, userId, origin);
+    return redirectWithCookie(url);
+  } catch (error) {
+    const code = error instanceof HttpError ? error.code : 'google_signin_failed';
+    return redirectWithCookie(`${origin}/#/locked?error=${encodeURIComponent(code)}`);
+  }
+}
+
+export async function googleSignInCallback(ctx: Ctx): Promise<Response> {
+  const origin = ctx.url.origin;
+  const state = ctx.url.searchParams.get('state') ?? '';
+  const code = ctx.url.searchParams.get('code') ?? '';
+  const denied = ctx.url.searchParams.get('error');
+  if (denied) return redirectWithCookie(`${origin}/#/locked?error=denied`);
+  if (!state.startsWith(SIGNIN_STATE_PREFIX)) return redirectWithCookie(`${origin}/#/locked?error=invalid_state`);
+  const pending = await consumeAuthState(ctx.env, state);
+  if (!pending || !code) return redirectWithCookie(`${origin}/#/locked?error=invalid_state`);
+  try {
+    const tokens = await exchangeCode(ctx.env, code, pending);
+    if (!tokens.idToken) return redirectWithCookie(`${origin}/#/locked?error=missing_id_token`);
+    const identity = await verifyGoogleIdToken(ctx.env, tokens.idToken);
+    const result = await signInWithGoogle(ctx.env, identity, 'تسجيل Google');
+    return redirectWithCookie(`${origin}/#/`, sessionCookie(result.cookie, SESSION_TTL_DAYS * 24 * 60 * 60, secureCookie(ctx.url)));
+  } catch (error) {
+    const reason = error instanceof HttpError ? error.code : 'google_signin_failed';
+    return redirectWithCookie(`${origin}/#/locked?error=${encodeURIComponent(reason)}`);
+  }
 }
 
 export async function sessionHandler(ctx: Ctx): Promise<Response> {

@@ -9,6 +9,10 @@ export interface Env {
   ASSETS: { fetch(request: Request): Promise<Response> };
   SESSION_SECRET: string;
   ENROLL_CODE: string;
+  /** Comma separated list of Google accounts allowed to sign in. Only these get a session. */
+  OWNER_EMAIL?: string;
+  GOOGLE_JWKS_URL?: string;
+  GOOGLE_SIGNIN_REDIRECT_URI?: string;
   ENVIRONMENT?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;

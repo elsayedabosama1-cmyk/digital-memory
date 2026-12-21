@@ -6,6 +6,8 @@ import {
   aiHealthHandler,
   createInviteHandler,
   enrollHandler,
+  googleSignInCallback,
+  googleSignInStart,
   healthHandler,
   listDevicesHandler,
   logoutDeviceHandler,
@@ -62,6 +64,8 @@ interface Route {
 
 const routes: Route[] = [
   { method: 'POST', pattern: /^\/api\/enroll$/, handler: enrollHandler, public: true },
+  { method: 'GET', pattern: /^\/api\/auth\/google\/start$/, handler: googleSignInStart, public: true },
+  { method: 'GET', pattern: /^\/api\/auth\/google\/callback$/, handler: googleSignInCallback, public: true },
   { method: 'GET', pattern: /^\/api\/session$/, handler: sessionHandler },
   { method: 'GET', pattern: /^\/api\/health$/, handler: healthHandler, public: true },
   { method: 'GET', pattern: /^\/api\/health\/ai$/, handler: aiHealthHandler },

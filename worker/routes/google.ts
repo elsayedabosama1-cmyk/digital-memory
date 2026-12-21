@@ -5,7 +5,9 @@ import { audit } from '../lib/audit';
 import { createPickerSession, pickerSessionState, runImportSync, startImportRun } from '../google/import';
 import type { ImportMode } from '../google/import';
 import { dedupeReport, groupsCsv, rebuildGroups } from '../dedupe';
+import { googleSignInCallback } from './auth';
 import {
+  SIGNIN_STATE_PREFIX,
   accountAccessToken,
   consumeAuthState,
   createAuthRequest,
@@ -59,6 +61,8 @@ export async function googleConnect(ctx: Ctx): Promise<Response> {
 
 export async function googleCallback(ctx: Ctx): Promise<Response> {
   const state = ctx.url.searchParams.get('state') ?? '';
+  // One redirect URI serves both flows; the state says which one this is.
+  if (state.startsWith(SIGNIN_STATE_PREFIX)) return googleSignInCallback(ctx);
   const code = ctx.url.searchParams.get('code') ?? '';
   const denied = ctx.url.searchParams.get('error');
   const appUrl = (result: string) => `${ctx.url.origin}/#/settings?google=${result}`;

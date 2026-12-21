@@ -4,6 +4,7 @@ import { sha256Hex, randomToken, timingSafeEqual } from './lib/crypto';
 import { audit } from './lib/audit';
 import { allowRequest } from './lib/ratelimit';
 import { clientIp } from './lib/http';
+import type { GoogleIdentity } from './google/idtoken';
 
 export const SESSION_TTL_DAYS = 30;
 export const INVITE_TTL_MINUTES = 60;
@@ -66,6 +67,45 @@ export async function createSession(env: Env, userId: string, deviceId: string):
     .bind(sessionId, userId, deviceId, hash, now.toISOString(), expires.toISOString())
     .run();
   return { cookie: `${sessionId}.${secret}`, sessionId };
+}
+
+export function allowedOwnerEmails(env: Env): string[] {
+  return (env.OWNER_EMAIL || '')
+    .split(',')
+    .map((value) => value.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export interface GoogleSignInResult {
+  userId: string;
+  deviceId: string;
+  cookie: string;
+}
+
+/**
+ * Google sign-in for the single owner. The allowlist is checked here, on the server,
+ * against the verified email inside the ID token — never against anything the client sends.
+ */
+export async function signInWithGoogle(env: Env, identity: GoogleIdentity, label: string): Promise<GoogleSignInResult> {
+  const allowed = allowedOwnerEmails(env);
+  if (allowed.length === 0) throw new HttpError(503, 'لم يُضبط بريد المالك على الخادم بعد', 'owner_email_missing');
+  const email = identity.email.trim().toLowerCase();
+  if (!allowed.includes(email)) {
+    throw new HttpError(403, 'هذا الحساب غير مسموح له بالدخول إلى هذه الذاكرة', 'email_not_allowed');
+  }
+  const now = new Date().toISOString();
+  let userId = await ownerUserId(env);
+  if (!userId) {
+    userId = 'owner';
+    await env.DB.prepare('INSERT INTO users (id, name, created_at) VALUES (?, ?, ?)').bind(userId, 'المالك', now).run();
+  }
+  const deviceId = crypto.randomUUID();
+  await env.DB.prepare('INSERT INTO devices (id, user_id, label, created_at) VALUES (?, ?, ?, ?)')
+    .bind(deviceId, userId, label.slice(0, 60) || 'تسجيل Google', now)
+    .run();
+  const session = await createSession(env, userId, deviceId);
+  await audit(env, userId, 'auth.google_signin', 'user', userId, { email });
+  return { userId, deviceId, cookie: session.cookie };
 }
 
 export async function ownerUserId(env: Env): Promise<string | null> {
