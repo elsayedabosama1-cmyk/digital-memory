@@ -1,6 +1,7 @@
 // A stand-in for Google's OAuth, userinfo and Photos Picker endpoints, used by the
 // integration tests so the import path can be exercised without a real Google account.
 import http from 'node:http';
+import crypto from 'node:crypto';
 
 export const FAKE_GOOGLE_PORT = 8799;
 export const FAKE_GOOGLE_BASE = `http://127.0.0.1:${FAKE_GOOGLE_PORT}`;
@@ -34,6 +35,23 @@ export const MP4_BYTES = Buffer.concat([
   Buffer.alloc(64, 1),
 ]);
 
+// Signing material for Google ID tokens: the worker verifies them against this JWKS,
+// so the tests exercise the real signature check rather than a bypass.
+const signingKey = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const wrongKey = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const publicJwk = { ...signingKey.publicKey.export({ format: 'jwk' }), kid: 'test-key-1', alg: 'RS256', use: 'sig' };
+
+function base64Url(input) {
+  return Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function signIdToken(claims, key = signingKey.privateKey) {
+  const header = base64Url(JSON.stringify({ alg: 'RS256', kid: 'test-key-1', typ: 'JWT' }));
+  const payload = base64Url(JSON.stringify(claims));
+  const signature = crypto.sign('RSA-SHA256', Buffer.from(`${header}.${payload}`), key);
+  return `${header}.${payload}.${base64Url(signature)}`;
+}
+
 export function startFakeGoogle() {
   const state = {
     accounts: {
@@ -42,6 +60,8 @@ export function startFakeGoogle() {
     },
     tokens: new Map(),
     sessions: new Map(),
+    idTokenOverrides: null,
+    idTokenWrongKey: false,
     items: new Map(),
     failNextDownload: new Set(),
     requests: [],
@@ -69,11 +89,24 @@ export function startFakeGoogle() {
           if (!params.get('code_verifier')) return send(400, { error: 'invalid_request', error_description: 'missing verifier' });
           const access = `at-${account.sub}-${Math.random().toString(36).slice(2, 8)}`;
           state.tokens.set(access, account.sub);
+          const issuedAt = Math.floor(Date.now() / 1000);
+          const claims = {
+            iss: 'https://accounts.google.com',
+            aud: 'test-client-id',
+            sub: account.sub,
+            email: account.email,
+            email_verified: true,
+            name: account.name,
+            iat: issuedAt,
+            exp: issuedAt + 3600,
+            ...(state.idTokenOverrides || {}),
+          };
           return send(200, {
             access_token: access,
             refresh_token: account.refresh,
             expires_in: 3600,
             scope: 'https://www.googleapis.com/auth/photospicker.mediaitems.readonly openid email profile',
+            id_token: signIdToken(claims, state.idTokenWrongKey ? wrongKey.privateKey : signingKey.privateKey),
           });
         }
         if (params.get('grant_type') === 'refresh_token') {
@@ -85,6 +118,10 @@ export function startFakeGoogle() {
           return send(200, { access_token: access, expires_in: 3600 });
         }
         return send(400, { error: 'unsupported_grant_type' });
+      }
+
+      if (url.pathname === '/jwks') {
+        return send(200, { keys: [publicJwk] });
       }
 
       if (url.pathname === '/userinfo') {

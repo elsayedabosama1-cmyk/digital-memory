@@ -70,6 +70,35 @@ export async function createAuthRequest(env: Env, userId: string, origin: string
   return { url: `${authBase(env)}/o/oauth2/v2/auth?${params.toString()}`, state };
 }
 
+export const SIGNIN_SCOPES = ['openid', 'email', 'profile'];
+
+/** Sign-in asks only for identity, never for Photos. */
+export async function createSignInRequest(env: Env, userId: string, origin: string): Promise<{ url: string; state: string }> {
+  if (!googleConfigured(env)) throw new HttpError(501, 'تسجيل الدخول بGoogle غير مهيأ على الخادم بعد', 'google_not_configured');
+  const { verifier, challenge } = await pkce();
+  const state = randomToken(24);
+  const stateHash = await sha256Hex(state);
+  const now = new Date();
+  const expires = new Date(now.getTime() + STATE_TTL_MINUTES * 60 * 1000);
+  const redirect = env.GOOGLE_SIGNIN_REDIRECT_URI || `${origin}/api/auth/google/callback`;
+  await env.DB.prepare(
+    'INSERT INTO google_oauth_states (id, user_id, state_hash, code_verifier, redirect_uri, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+  )
+    .bind(crypto.randomUUID(), userId, stateHash, verifier, redirect, now.toISOString(), expires.toISOString())
+    .run();
+  const params = new URLSearchParams({
+    client_id: env.GOOGLE_CLIENT_ID ?? '',
+    redirect_uri: redirect,
+    response_type: 'code',
+    scope: SIGNIN_SCOPES.join(' '),
+    prompt: 'select_account',
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    state,
+  });
+  return { url: `${authBase(env)}/o/oauth2/v2/auth?${params.toString()}`, state };
+}
+
 export interface PendingAuth {
   userId: string;
   verifier: string;
@@ -97,6 +126,7 @@ export interface GoogleTokens {
   refreshToken: string | null;
   expiresAt: string;
   scopes: string;
+  idToken: string | null;
 }
 
 interface TokenResponse {
@@ -104,6 +134,7 @@ interface TokenResponse {
   refresh_token?: string;
   expires_in?: number;
   scope?: string;
+  id_token?: string;
   error?: string;
   error_description?: string;
 }
@@ -131,6 +162,7 @@ export async function exchangeCode(env: Env, code: string, pending: PendingAuth)
     refreshToken: payload.refresh_token ?? null,
     expiresAt: new Date(Date.now() + (payload.expires_in ?? 3600) * 1000).toISOString(),
     scopes: payload.scope ?? GOOGLE_SCOPES.join(' '),
+    idToken: payload.id_token ?? null,
   };
 }
 
