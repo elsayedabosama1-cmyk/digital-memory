@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, Download, HardDriveDownload, Laptop, LogOut, Plus, ShieldCheck, Trash2, Upload, X } from 'lucide-react';
-import { api, ApiError, formatDateTime } from '../api';
+import { api, ApiError, formatBytes, formatDateTime } from '../api';
 import type { Device, Invite, Job } from '../types';
 import { Loading, Pill } from '../components/ui';
 
@@ -252,6 +252,17 @@ function GooglePhotosPanel() {
   const [busy, setBusy] = useState('');
   const [note, setNote] = useState('');
   const [error, setError] = useState('');
+  const [mode, setMode] = useState<'archive' | 'dedupe'>('dedupe');
+  const [report, setReport] = useState<DedupeReport | null>(null);
+  const [reportBusy, setReportBusy] = useState('');
+
+  async function loadReport() {
+    try {
+      setReport(await api.get<DedupeReport>('/api/dedupe/report'));
+    } catch {
+      setReport(null);
+    }
+  }
 
   async function load() {
     try {
@@ -265,6 +276,7 @@ function GooglePhotosPanel() {
 
   useEffect(() => {
     void load();
+    void loadReport();
     const query = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : '';
     const result = new URLSearchParams(query).get('google');
     if (result) {
@@ -287,6 +299,11 @@ function GooglePhotosPanel() {
   }
 
   async function startPicker(accountId: string) {
+    const account = accounts.find((item) => item.id === accountId);
+    if (account?.needsPickerScope) {
+      setError('الحساب ده محتاج إذن الصور. اضغط «إعادة الربط لإذن الصور» ووافق على الإذن، وبعدها «اختيار صور».');
+      return;
+    }
     setBusy(`picker:${accountId}`);
     setError('');
     try {
@@ -296,7 +313,12 @@ function GooglePhotosPanel() {
       setNote('اختر الصور والفيديو في صفحة Google. سيتحوّل الزر إلى جاهز بمجرد أن تؤكد اختيارك هناك.');
       void pollPicked(accountId, created.id);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'تعذر بدء الاختيار');
+      if (err instanceof ApiError && err.code === 'google_scope_missing') {
+        setError('الحساب ده محتاج إذن الصور. اضغط «إعادة الربط لإذن الصور» ووافق على الإذن.');
+        await load();
+      } else {
+        setError(err instanceof ApiError ? err.message : 'تعذر بدء الاختيار');
+      }
     } finally {
       setBusy('');
     }
@@ -327,8 +349,8 @@ function GooglePhotosPanel() {
     setBusy(`import:${accountId}`);
     setError('');
     try {
-      const started = await api.post<{ runId: string }>(`/api/google/accounts/${accountId}/import`, { sessionId });
-      setNote('جارٍ الاستيراد...');
+      const started = await api.post<{ runId: string }>(`/api/google/accounts/${accountId}/import`, { sessionId, mode });
+      setNote(mode === 'dedupe' ? 'جارٍ فحص الصور (بدون تنزيل نسخة)...' : 'جارٍ الاستيراد...');
       for (let attempt = 0; attempt < 120; attempt += 1) {
         await new Promise((resolve) => setTimeout(resolve, 2000));
         const data = await api.get<{ run: { status: string; items_seen: number; items_imported: number; items_duplicate: number; items_failed: number; last_error: string | null } }>(
@@ -337,15 +359,50 @@ function GooglePhotosPanel() {
         const run = data.run;
         setNote(`الاستيراد: ${run.items_imported} جديد، ${run.items_duplicate} مكرر، ${run.items_failed} فشل، من ${run.items_seen}.`);
         if (run.status !== 'running') {
-          setNote(`انتهى الاستيراد: ${run.items_imported} جديد، ${run.items_duplicate} مكرر، ${run.items_failed} فشل، من ${run.items_seen}.${run.last_error ? ` آخر خطأ: ${run.last_error}` : ''}`);
+          const head = mode === 'dedupe' ? 'انتهى الفحص' : 'انتهى الاستيراد';
+          setNote(`${head}: ${run.items_imported} جديد، ${run.items_duplicate} مكرر، ${run.items_failed} فشل، من ${run.items_seen}.${run.last_error ? ` آخر خطأ: ${run.last_error}` : ''}`);
           break;
         }
       }
       await load();
+      if (mode === 'dedupe') await rebuildGroups();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'تعذر الاستيراد');
     } finally {
       setBusy('');
+    }
+  }
+
+  async function rebuildGroups() {
+    setReportBusy('rebuild');
+    setError('');
+    try {
+      await api.post('/api/dedupe/rebuild');
+      await loadReport();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'تعذر تحديث فحص التكرار');
+    } finally {
+      setReportBusy('');
+    }
+  }
+
+  async function downloadCsv() {
+    setReportBusy('csv');
+    setError('');
+    try {
+      const response = await fetch('/api/dedupe/groups.csv', { headers: { 'x-dm-client': '1' }, credentials: 'same-origin' });
+      if (!response.ok) throw new Error('csv');
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'duplicate-groups.csv';
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      setError('تعذر تنزيل ملف CSV');
+    } finally {
+      setReportBusy('');
     }
   }
 
@@ -384,7 +441,20 @@ function GooglePhotosPanel() {
           <Plus size={15} /> {busy === 'connect' ? 'جارٍ التحويل...' : 'ربط حساب Google'}
         </button>
       </div>
-      <p className="muted">الاستيراد يستخدم واجهة Google الرسمية، وينزل الملف الأصلي ويحفظه كمرفق على ذكرى. لا تُحفظ نسخة على خوادم وسيطة.</p>
+      <p className="muted">الاستيراد يستخدم واجهة Google الرسمية. «فحص التكرار» يقرأ الملف من Google ويحفظ بياناته فقط (البصمة والمقاس وتاريخ التصوير والحساب) بدون تنزيل نسخة ثانية، و«أرشفة كاملة» ينزّل الملف ويحفظه كمرفق على ذكرى.</p>
+      <div className="tabs" role="group" aria-label="طريقة الاستيراد">
+        <button type="button" className={mode === 'dedupe' ? 'active' : ''} onClick={() => setMode('dedupe')} aria-pressed={mode === 'dedupe'}>
+          فحص التكرار (بدون تنزيل)
+        </button>
+        <button type="button" className={mode === 'archive' ? 'active' : ''} onClick={() => setMode('archive')} aria-pressed={mode === 'archive'}>
+          أرشفة كاملة
+        </button>
+      </div>
+      <p className="muted">
+        {mode === 'dedupe'
+          ? 'كل جلسة اختيار في Google تسمح بـ 2000 عنصر. لو مكتبتك أكبر، كرّر «اختيار صور» ثم «فحص» — لن يُحسب أي ملف مرتين.'
+          : 'سيتم تنزيل كل عنصر وحفظه. استخدم هذا الوضع فقط للملفات التي تريد الاحتفاظ بها فعليًا.'}
+      </p>
       {!configured && <p className="muted">الربط غير مهيأ على الخادم بعد.</p>}
       {error && <div className="form-error" role="alert">{error}</div>}
       {note && <div className="notice">{note}</div>}
@@ -422,6 +492,108 @@ function GooglePhotosPanel() {
           {account.lastError && <small className="muted">{account.lastError}</small>}
         </div>
       ))}
+      <div className="panel-head" style={{ marginTop: 18 }}>
+        <h2><Copy size={16} /> فحص التكرار</h2>
+        <div className="row-actions">
+          <button className="secondary" onClick={() => void rebuildGroups()} disabled={reportBusy === 'rebuild'}>
+            {reportBusy === 'rebuild' ? 'جارٍ الفحص...' : 'تحديث الفحص'}
+          </button>
+          <button className="secondary" onClick={() => void downloadCsv()} disabled={reportBusy === 'csv' || !report || report.totals.groups === 0}>
+            <Download size={15} /> تنزيل CSV
+          </button>
+        </div>
+      </div>
+      {!report && <p className="muted">لا توجد بيانات فحص بعد.</p>}
+      {report && (
+        <>
+          <div className="attachment">
+            <div className="attachment-head">
+              <div>
+                <b>{report.totals.items.toLocaleString('ar-EG')} عنصر مفهرس</b>
+                <small>
+                  {report.totals.groups.toLocaleString('ar-EG')} مجموعة مكررة · {report.totals.groupedItems.toLocaleString('ar-EG')} عنصر داخل مجموعات · يمكن توفير {formatBytes(report.totals.reclaimableBytes)}
+                </small>
+              </div>
+              <Pill tone={report.totals.groups > 0 ? 'warn' : 'ok'}>{report.totals.groups > 0 ? 'يوجد تكرار' : 'لا تكرار'}</Pill>
+            </div>
+          </div>
+          <table className="dedupe-table">
+            <thead>
+              <tr><th>الحساب</th><th>عناصر</th><th>الحجم</th><th>داخل مجموعات</th><th>قابل للحذف</th></tr>
+            </thead>
+            <tbody>
+              {report.accounts.map((account) => (
+                <tr key={account.accountId ?? account.email ?? 'unknown'}>
+                  <td dir="ltr">{account.email ?? 'غير معروف'}</td>
+                  <td>{account.items.toLocaleString('ar-EG')}</td>
+                  <td>{formatBytes(account.bytes)}</td>
+                  <td>{account.inGroups.toLocaleString('ar-EG')}</td>
+                  <td>{formatBytes(account.reclaimableBytes)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {report.groups.length === 0 && (
+            <p className="muted">
+              {report.accounts.filter((account) => account.items > 0).length <= 1
+                ? 'مفيش تكرار ظاهر، لكن المقارنة لسه على حساب واحد بس. اربط باقي الحسابات واعمل «فحص» لكل واحد، وبعدها «تحديث الفحص» — التكرار بيظهر لما يبقى فيه أكتر من حساب مفهرس.'
+                : 'لم يُعثر على تكرار بين الملفات المفهرسة في كل الحسابات.'}
+            </p>
+          )}
+          {report.groups.slice(0, 40).map((group) => (
+            <div className="attachment" key={group.id}>
+              <div className="attachment-head">
+                <div>
+                  <b>{group.kind === 'exact' ? 'ملف متطابق تماماً' : 'تشابه محتمل'}</b>
+                  <small>
+                    ثقة {Math.round(group.confidence * 100)}% · {group.item_count} نسخة · {formatBytes(group.total_bytes)} · يمكن توفير {formatBytes(group.reclaimable_bytes)}
+                  </small>
+                </div>
+                <Pill tone={group.kind === 'exact' ? 'warn' : 'ok'}>{group.kind === 'exact' ? 'مؤكد' : 'يحتاج مراجعة'}</Pill>
+              </div>
+              {group.items.map((item) => (
+                <div key={String(item.item_key)} className="dedupe-item">
+                  <span className={`pill ${item.is_survivor ? 'ok' : ''}`}>{item.is_survivor ? 'احتفظ' : 'مرشح للحذف'}</span>
+                  <span dir="ltr">{String(item.filename ?? '—')}</span>
+                  <small dir="ltr">{String(item.account_email ?? '—')}</small>
+                  <small dir="ltr">{item.width && item.height ? `${item.width}×${item.height}` : '—'} · {formatBytes(Number(item.size ?? 0))}</small>
+                </div>
+              ))}
+              <small className="muted">{group.survivor_reason}</small>
+            </div>
+          ))}
+          {report.groups.length > 40 && <p className="muted">يُعرض أول 40 مجموعة من {report.groups.length}. نزّل CSV لبقيتها.</p>}
+          <p className="muted">هذا تقرير فقط: لا يحذف أي شيء من حسابك ولا من Google. الحذف يدوي بقرارك.</p>
+        </>
+      )}
     </div>
   );
+}
+
+interface DedupeGroupItem {
+  item_key: string;
+  account_email: string | null;
+  filename: string | null;
+  width: number | null;
+  height: number | null;
+  size: number;
+  captured_at: string | null;
+  is_survivor: number;
+}
+
+interface DedupeGroup {
+  id: string;
+  kind: string;
+  confidence: number;
+  item_count: number;
+  total_bytes: number;
+  reclaimable_bytes: number;
+  survivor_reason: string | null;
+  items: DedupeGroupItem[];
+}
+
+interface DedupeReport {
+  totals: { items: number; bytes: number; groups: number; groupedItems: number; reclaimableBytes: number };
+  accounts: Array<{ accountId: string | null; email: string | null; items: number; bytes: number; inGroups: number; reclaimableBytes: number }>;
+  groups: DedupeGroup[];
 }

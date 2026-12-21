@@ -8,6 +8,8 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Message;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -21,6 +23,9 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 
 /**
@@ -36,6 +41,8 @@ public class MainActivity extends Activity {
     private static final int MICROPHONE_REQUEST = 4343;
 
     private WebView webView;
+    private WebView pickerView;
+    private FrameLayout pickerLayer;
     private ValueCallback<Uri[]> fileCallback;
     private PermissionRequest pendingMicrophoneRequest;
 
@@ -70,13 +77,23 @@ public class MainActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setUserAgentString(settings.getUserAgentString() + " DigitalMemoryApp/1.0");
+        // The Photos picker opens in a popup window (window.open). Without this the
+        // WebView has nowhere to put it and the link escapes to the system browser,
+        // which has no Google session and lands on the "get the app" page.
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 String host = uri.getHost() == null ? "" : uri.getHost();
-                if (host.endsWith("elsayedabosama1.workers.dev")) {
+                // Google's sign-in and picker pages must stay inside the app: the app's
+                // WebView is where the Google session lives, the system browser has none.
+                if (host.endsWith("elsayedabosama1.workers.dev")
+                        || host.endsWith("google.com")
+                        || host.endsWith("googleusercontent.com")
+                        || host.endsWith("gstatic.com")) {
                     return false;
                 }
                 try {
@@ -114,6 +131,12 @@ public class MainActivity extends Activity {
                     fileCallback = null;
                     return false;
                 }
+            }
+
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                openPickerWindow(resultMsg);
+                return true;
             }
 
             @Override
@@ -171,6 +194,74 @@ public class MainActivity extends Activity {
         webView.loadUrl(APP_URL);
     }
 
+    /**
+     * Shows Google's picker (or its sign-in) in a full-screen WebView on top of the app.
+     * It shares the app's cookie jar, so the account that was connected here is the one
+     * the picker sees, and the page underneath keeps polling the picker session.
+     */
+    private void openPickerWindow(Message resultMsg) {
+        closePickerWindow();
+        pickerLayer = new FrameLayout(this);
+        pickerLayer.setBackgroundColor(0xFF0B1220);
+
+        pickerView = new WebView(this);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(pickerView, true);
+        WebSettings pickerSettings = pickerView.getSettings();
+        pickerSettings.setJavaScriptEnabled(true);
+        pickerSettings.setDomStorageEnabled(true);
+        pickerSettings.setSupportMultipleWindows(false);
+        pickerSettings.setUserAgentString(pickerSettings.getUserAgentString() + " DigitalMemoryApp/1.0");
+        pickerView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return false;
+            }
+        });
+        pickerView.setWebChromeClient(new WebChromeClient());
+
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setBackgroundColor(0xFF111C33);
+        TextView close = new TextView(this);
+        close.setText("إغلاق صفحة Google");
+        close.setTextColor(0xFFFFFFFF);
+        close.setPadding(36, 26, 36, 26);
+        close.setTextSize(14);
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                closePickerWindow();
+            }
+        });
+        bar.addView(close);
+
+        pickerLayer.addView(pickerView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        pickerLayer.addView(bar, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        addContentView(pickerLayer, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+        transport.setWebView(pickerView);
+        resultMsg.sendToTarget();
+    }
+
+    private void closePickerWindow() {
+        if (pickerLayer != null) {
+            ViewGroup parent = (ViewGroup) pickerLayer.getParent();
+            if (parent != null) {
+                parent.removeView(pickerLayer);
+            }
+            pickerLayer = null;
+        }
+        if (pickerView != null) {
+            pickerView.destroy();
+            pickerView = null;
+        }
+    }
+
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         if (requestCode == MICROPHONE_REQUEST) {
@@ -207,6 +298,10 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK && pickerLayer != null) {
+            closePickerWindow();
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_BACK && webView != null && webView.canGoBack()) {
             webView.goBack();
             return true;
@@ -221,11 +316,17 @@ public class MainActivity extends Activity {
         if (webView != null) {
             webView.onPause();
         }
+        if (pickerView != null) {
+            pickerView.onPause();
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (pickerView != null) {
+            pickerView.onResume();
+        }
         if (webView != null) {
             webView.onResume();
         }
